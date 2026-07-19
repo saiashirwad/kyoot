@@ -32,7 +32,7 @@ const environment = lookups.pipe(Service.provide({ value: 1 }));
 const Counter = Var.tag<number>()("bench-counter");
 const state = Kyoot.gen(function* () {
   for (let index = 0; index < size; index++) yield* Counter.update((value) => value + 1);
-  return yield* Counter.get();
+  return yield* Counter.get;
 }).pipe(Counter.run(0));
 
 const failing = Kyoot.gen(function* () {

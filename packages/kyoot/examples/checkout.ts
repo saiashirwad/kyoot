@@ -53,7 +53,7 @@ export const checkout = (order: Order, card: string) =>
       yield* Emit.value<OrderEvent>({ type: "reserved", sku: item.sku });
       yield* Total.update((t) => t + item.priceCents * item.qty);
     }
-    const totalCents = yield* Total.get();
+    const totalCents = yield* Total.get;
     const chargeId = yield* Payments({ totalCents, card });
     return { orderId: order.id, chargeId, totalCents };
   }).pipe(Total.run(0));

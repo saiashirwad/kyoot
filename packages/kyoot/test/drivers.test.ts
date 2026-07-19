@@ -85,7 +85,7 @@ test("live: clock/now, random and yield are answered by the driver", async () =>
   const [now, x] = await runPromise(
     Kyoot.gen(function* () {
       yield* Async.yieldNow;
-      return [yield* Clock.now, yield* Random.next()];
+      return [yield* Clock.now, yield* Random.next];
     }),
   );
   assert.ok(now >= t0 && now <= Date.now());

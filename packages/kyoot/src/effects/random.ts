@@ -2,9 +2,7 @@ import { effect, answering } from "../core.ts";
 
 const random = effect<void, number>()("random");
 
-const nextOp = random(undefined);
-
-export const next = () => nextOp;
+export const next = random(undefined);
 
 export const handle = random.handle;
 
@@ -12,7 +10,7 @@ export const handleWith = random.handleWith;
 
 export const intercept = random.intercept;
 
-export const int = (max: number) => next().map((x) => Math.floor(x * max));
+export const int = (max: number) => next.map((x) => Math.floor(x * max));
 
 export const live = answering("random", (_: void) => Math.random());
 

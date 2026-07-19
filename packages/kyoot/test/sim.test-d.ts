@@ -44,9 +44,9 @@ type _sleep = Expect<
 type _now = Expect<Equal<RowsOf<typeof Clock.now>, { "clock/now": Op<void, number> }>>;
 
 const Count = Var.tag<number>()("count");
-const counting = Async.fork(Count.get());
+const counting = Async.fork(Count.get);
 type _countRows = Expect<Equal<keyof RowsOf<typeof counting>, "fiber/fork" | "var/count/get">>;
-const counted = Async.fork(Count.get().pipe(Count.run(0)));
+const counted = Async.fork(Count.get.pipe(Count.run(0)));
 type _countHandled = Expect<Equal<keyof RowsOf<typeof counted>, "fiber/fork">>;
 // @ts-expect-error var/count/get is still unhandled
 Sim.run(counting, { seed: 1 });

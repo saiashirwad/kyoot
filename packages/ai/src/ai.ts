@@ -43,7 +43,7 @@ export const thread = <const Id extends string, T extends Tool = never, R = unkn
 
   const turn = <A>(input: string, schema?: Schema<A>) =>
     Kyoot.gen(function* () {
-      const prev = yield* history.get();
+      const prev = yield* history.get;
       const user: Message = { role: "user", content: input };
       const [value, added] = yield* loop<A, T, R>([...system, ...prev, user], options, schema);
       yield* history.set([...prev, user, ...added]);

@@ -74,7 +74,7 @@ test("gen keeps direct yield resumption unchanged", () => {
 test("gen with an effect, handled", () => {
   const prog = Kyoot.gen(function* () {
     yield* Count.set(5);
-    const v = yield* Count.get();
+    const v = yield* Count.get;
     return v * 2;
   }).pipe(Count.run(0));
   assert.deepEqual(Kyoot.runSync(prog), [10, 5]);
@@ -410,7 +410,7 @@ test("Var intercept validates a set; the failure lands at the set", () => {
   const program = Kyoot.gen(function* () {
     yield* Balance.set(5);
     const refused = yield* Balance.set(-1).pipe(Fail.catchTag("Negative", () => "refused"));
-    return [yield* Balance.get(), refused];
+    return [yield* Balance.get, refused];
   });
   const [[v, refused], final] = program.pipe(guard, Balance.run(0), Fail.orThrow, Kyoot.runSync);
   assert.deepEqual([v, refused, final], [5, "refused", 5]);

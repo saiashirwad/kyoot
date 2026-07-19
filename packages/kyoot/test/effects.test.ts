@@ -50,7 +50,7 @@ test("Var: get/set/update", () => {
   const prog = Kyoot.gen(function* () {
     yield* Count.set(1);
     yield* Count.update((v) => v + 1);
-    return yield* Count.get();
+    return yield* Count.get;
   });
   assert.deepEqual(Kyoot.runSync(prog.pipe(Count.run(0))), [2, 2]);
 });
@@ -60,8 +60,8 @@ test("Var: same-typed tags stay independent", () => {
     yield* Count.update((value) => value + 1);
     yield* Retries.update((value) => value + 2);
     return {
-      count: yield* Count.get(),
-      retries: yield* Retries.get(),
+      count: yield* Count.get,
+      retries: yield* Retries.get,
     };
   }).pipe(Retries.run(10), Count.run(0));
 
@@ -71,13 +71,13 @@ test("Var: same-typed tags stay independent", () => {
 test("Var: nested scopes shadow and restore", () => {
   const inner = Kyoot.gen(function* () {
     yield* Count.set(100);
-    return yield* Count.get();
+    return yield* Count.get;
   }).pipe(Count.run(100));
 
   const outer = Kyoot.gen(function* () {
-    const before = yield* Count.get();
+    const before = yield* Count.get;
     const nested = yield* inner;
-    const after = yield* Count.get();
+    const after = yield* Count.get;
     return { before, nested, after };
   }).pipe(Count.run(0));
 
@@ -87,7 +87,7 @@ test("Var: nested scopes shadow and restore", () => {
 test("Var: each execution gets a fresh state frame", () => {
   const prog = Kyoot.gen(function* () {
     yield* Count.update((value) => value + 1);
-    return yield* Count.get();
+    return yield* Count.get;
   }).pipe(Count.run(0));
 
   assert.deepEqual(Kyoot.runSync(prog), [1, 1]);

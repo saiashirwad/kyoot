@@ -31,7 +31,7 @@ export const withGateway =
     const seen = new Set<string>();
     const handler = Gateway.handle((req) =>
       Kyoot.gen(function* () {
-        const roll = yield* Random.next();
+        const roll = yield* Random.next;
         if (roll < 0.3) {
           yield* Clock.sleep(200);
           return { status: 503 as const };

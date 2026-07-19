@@ -81,7 +81,7 @@ const f1: Fail.Result<FetchFailed, number> = Kyoot.runSync(handled);
 
 const counted = Kyoot.gen(function* () {
   yield* Total.update((t) => t + 1);
-  return yield* Total.get();
+  return yield* Total.get;
 }).pipe(Total.run(0));
 const v1: readonly [number, number] = Kyoot.runSync(counted);
 

@@ -18,7 +18,7 @@ export interface Options<T extends Tool = never> {
 export type Requires<T extends Tool> = MergeAll<
   | {
       "ai/model": Op<Request, Completion>;
-      emit: Op<Events.Event, void>;
+      "ai/event": Op<Events.Event, void>;
       fail: Op<TooManyRounds, never>;
     }
   | (T extends Tool<any, any, infer S> ? Omit<S, "fail"> : never)

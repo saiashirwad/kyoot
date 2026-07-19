@@ -1,12 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import * as Emit from "kyoot/emit";
 import * as Fail from "kyoot/fail";
 import { Async, Clock } from "kyoot/async";
 import * as Sim from "kyoot/sim";
-import { AI, Model, type Completion } from "@kyoot/ai";
+import { AI, Events, Model, type Completion } from "@kyoot/ai";
 
-const agent = Async.timeout(30_000, AI.ask("Will it rain?").pipe(Emit.discard)).pipe(Fail.run);
+const agent = Async.timeout(30_000, AI.ask("Will it rain?").pipe(Events.discard)).pipe(Fail.run);
 const model = (ms: number) =>
   Model.handle(() => Clock.sleep(ms).map((): Completion => ({ text: "Yes.", toolCalls: [] })));
 

@@ -1,7 +1,6 @@
 import { effect, Kyoot } from "kyoot";
-import * as Emit from "kyoot/emit";
 import * as Fail from "kyoot/fail";
-import { AI, needsApproval, Tool, type Completion } from "@kyoot/ai";
+import { AI, Events, needsApproval, Tool, type Completion } from "@kyoot/ai";
 import { z } from "zod";
 
 const Forecast = effect<{ city: string }, string>()("forecast");
@@ -10,7 +9,7 @@ const forecast = needsApproval(
 );
 
 const agent = AI.ask("Do I need an umbrella in Pune?", { tools: [forecast] }).pipe(
-  Emit.discard,
+  Events.discard,
   Fail.orThrow,
 );
 

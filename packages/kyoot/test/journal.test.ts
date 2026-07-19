@@ -1,0 +1,201 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { effect, ensuring, Kyoot } from "../src/index.ts";
+import * as Journal from "../src/journal.ts";
+import * as Random from "../src/effects/random.ts";
+import * as Var from "../src/effects/var.ts";
+import * as Example from "../examples/journal.ts";
+
+const Ask = effect<string, string>()("ask");
+const Confirm = effect<string, boolean>()("confirm");
+const Tidy = effect<string, void>()("tidy");
+
+const pending = <T extends { readonly done: boolean }>(step: T) => {
+  assert.equal(step.done, false);
+  return step as Extract<T, { readonly done: false }>;
+};
+
+const order = Kyoot.gen(function* () {
+  const items: string[] = [];
+  while (true) {
+    const item = yield* Ask("item?");
+    if (item === "done") break;
+    items.push(item);
+  }
+  const ok = yield* Confirm(`buy ${items.join(", ")}?`);
+  return ok ? `bought ${items.join(", ")}` : "cancelled";
+});
+
+const restart = (journal: Journal.Entry[]): Journal.Entry[] => JSON.parse(JSON.stringify(journal));
+
+test("journal: a restored step pauses where the old one was and finishes the same way", () => {
+  const journal: Journal.Entry[] = [];
+  let s: any = Journal.step(order, journal);
+  s = s.resume("apple");
+  pending(s.resume("pear"));
+
+  const saved = restart(journal);
+  assert.equal(saved.length, 2);
+  const restored = pending(Journal.step(order, saved));
+  assert.deepEqual([restored.key, restored.payload], ["ask", "item?"]);
+  const confirm = pending((restored as any).resume("done"));
+  assert.deepEqual([confirm.key, confirm.payload], ["confirm", "buy apple, pear?"]);
+  assert.deepEqual((confirm as any).resume(true), { done: true, value: "bought apple, pear" });
+  assert.equal(saved.length, 4);
+});
+
+test("journal: a full journal replays to the finished value", () => {
+  const journal: Journal.Entry[] = [];
+  let s: any = Journal.step(order, journal);
+  for (const answer of ["a", "done", false]) s = s.resume(answer);
+  assert.deepEqual(s, { done: true, value: "cancelled" });
+  assert.deepEqual(Journal.step(order, restart(journal)), { done: true, value: "cancelled" });
+});
+
+test("journal: replay answers from the journal, so the host does no work twice", () => {
+  const calls: string[] = [];
+  const host = (s: any): any => {
+    while (!s.done) {
+      calls.push(s.key);
+      if (calls.length === 2) return s;
+      s = s.resume("x");
+    }
+    return s;
+  };
+  const journal: Journal.Entry[] = [];
+  host(
+    Journal.step(
+      Ask("first").flatMap(() => Ask("second")),
+      journal,
+    ),
+  );
+  calls.length = 0;
+  const restored = pending(
+    Journal.step(
+      Ask("first").flatMap(() => Ask("second")),
+      restart(journal),
+    ),
+  );
+  assert.equal(restored.payload, "second");
+  assert.deepEqual(calls, []);
+});
+
+test("journal: raise is recorded and replayed where the program can catch it", () => {
+  const program = Kyoot.gen(function* () {
+    try {
+      return yield* Ask("n");
+    } catch (error) {
+      return `caught ${(error as { message: string }).message}`;
+    }
+  });
+  const journal: Journal.Entry[] = [];
+  assert.deepEqual(pending(Journal.step(program, journal)).raise({ message: "boom" }), {
+    done: true,
+    value: "caught boom",
+  });
+  assert.deepEqual(Journal.step(program, restart(journal)), { done: true, value: "caught boom" });
+});
+
+test("journal: handler state inside the program is rebuilt by replay", () => {
+  const Count = Var.tag<number>()("count");
+  const program = Kyoot.gen(function* () {
+    const roll = yield* Random.int(100);
+    yield* Count.update((n) => n + roll);
+    yield* Ask("pause");
+    return yield* Count.get();
+  }).pipe(Count.run(0), Random.seeded(7));
+  const journal: Journal.Entry[] = [];
+  const first: any = pending(Journal.step(program, journal)).resume("x");
+  const second: any = Journal.step(program, restart(journal));
+  assert.deepEqual(second, first);
+});
+
+test("journal: Math.random inside the program throws instead of breaking replay", () => {
+  const program = Kyoot.gen(function* () {
+    return yield* Ask(String(yield* Random.next()));
+  }).pipe(Random.live);
+  assert.throws(() => Journal.step(program), /Math.random\(\) inside a journaled step/);
+});
+
+test("journal: a program that asks something else than recorded throws Diverged", () => {
+  const journal: Journal.Entry[] = [];
+  pending(Journal.step(order, journal)).resume("apple" as never);
+  const changed = Kyoot.gen(function* () {
+    return yield* Ask("what to buy?");
+  });
+  assert.throws(
+    () => Journal.step(changed, restart(journal)),
+    (e) => e instanceof Journal.Diverged && e.index === 0,
+  );
+});
+
+test("journal: a program that finishes before the journal ends throws Diverged", () => {
+  const journal: Journal.Entry[] = [];
+  let s: any = Journal.step(order, journal);
+  for (const answer of ["a", "done", true]) s = s.resume(answer);
+  assert.throws(
+    () => Journal.step(Kyoot.succeed("early"), restart(journal)),
+    (e) => e instanceof Journal.Diverged && e.index === 0,
+  );
+});
+
+test("journal: abandoning a step does not run cleanup, and reusing a step throws", () => {
+  const events: string[] = [];
+  const program = ensuring(
+    Ask("n"),
+    Kyoot.sync(() => events.push("cleanup")),
+  );
+  const a = pending(Journal.step(program));
+  a.resume("x");
+  assert.deepEqual(events, ["cleanup"]);
+  assert.throws(() => a.resume("y"), /already used/);
+});
+
+test("journal: cancel runs cleanup, is recorded, and a restore resumes inside the cleanup", () => {
+  const program = Kyoot.gen(function* () {
+    try {
+      return yield* Ask("n");
+    } finally {
+      yield* Tidy("socket");
+    }
+  });
+  const journal: Journal.Entry[] = [];
+  const cleanup = pending(pending(Journal.step(program, journal)).cancel());
+  assert.deepEqual([cleanup.key, cleanup.payload], ["tidy", "socket"]);
+  assert.deepEqual(
+    journal.map((e) => e.kind),
+    ["cancel"],
+  );
+  const restored = pending(Journal.step(program, restart(journal)));
+  assert.deepEqual([restored.key, restored.payload], ["tidy", "socket"]);
+  assert.deepEqual((restored as any).resume(undefined), { done: true, value: undefined });
+});
+
+test("journal: checking key narrows payload and what resume accepts", () => {
+  const journal: Journal.Entry[] = [];
+  let s = Journal.step(order, journal);
+  for (const item of ["a", "done"]) {
+    if (s.done || s.key !== "ask") throw new Error("expected ask");
+    // @ts-expect-error ask answers a string
+    void (() => s.resume(true));
+    s = s.resume(item);
+  }
+  if (s.done || s.key !== "confirm") throw new Error("expected confirm");
+  const question: string = s.payload;
+  assert.equal(question, "buy a?");
+  // @ts-expect-error confirm answers a boolean
+  void (() => s.resume("yes"));
+  assert.deepEqual(s.resume(true), { done: true, value: "bought a" });
+});
+
+test("journal example: an order survives across requests and charges once", () => {
+  const id = "test-order";
+  assert.deepEqual(Example.request(id), { question: "Add an item, or 'done'" });
+  Example.request(id, "book");
+  assert.deepEqual(Example.request(id, "done"), { question: "Pay $12 for book?" });
+  const before = Example.charges.length;
+  const paid = Example.request(id, true);
+  assert.ok("result" in paid && paid.result.startsWith("paid, receipt"));
+  assert.deepEqual(Example.request(id), paid);
+  assert.equal(Example.charges.length, before + 1);
+});

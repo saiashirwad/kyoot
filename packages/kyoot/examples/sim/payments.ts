@@ -1,23 +1,7 @@
-/**
- * Hours of retries in milliseconds: timeouts, backoff and a flaky gateway under virtual time.
- *
- * pay() charges an order through a payment gateway, giving each attempt 10s (Async.timeout) and
- * retrying 503s and timeouts with exponential backoff (30s, 1m, 2m, ... up to an hour). The fake
- * gateway, driven by the seed, sometimes answers 503, and sometimes charges the card but then
- * hangs for two hours (a lost response). Every run spans minutes to hours of simulated time and
- * finishes at once, because Sim only moves the clock when every fiber is waiting.
- *
- * The hang exposes a real bug: the charge went through, the client timed out and retried, and the
- * customer paid twice. Sending an idempotency key with every attempt fixes it.
- *
- * The program only performs effects (gateway/charge, timeouts, sleeps), so it also runs unchanged
- * under runPromise, on real timers, against a live gateway handler.
- *
- *   node packages/kyoot/examples/sim/payments.ts
- */
 import { effect, Kyoot, type Row } from "../../src/index.ts";
 import * as Fail from "../../src/effects/fail.ts";
-import { Async, runPromise } from "../../src/async/index.ts";
+import * as Random from "../../src/effects/random.ts";
+import { Async, Clock, runPromise } from "../../src/async/index.ts";
 import * as Sim from "../../src/sim/index.ts";
 
 type ChargeRequest = { readonly order: string; readonly cents: number; readonly key?: string };
@@ -35,53 +19,60 @@ const pay = (order: string, cents: number, options: { readonly idempotent: boole
         Async.timeout(10_000, Gateway({ order, cents, key }), { name: "charge" }),
       );
       if (reply.ok && reply.value.status === 200) return `paid on attempt ${attempt}`;
-      yield* Async.sleep(Math.min(30_000 * 2 ** (attempt - 1), 3_600_000));
+      yield* Clock.sleep(Math.min(30_000 * 2 ** (attempt - 1), 3_600_000));
     }
     return yield* Fail.fail(new GaveUp());
   });
 
-// The fake gateway: 30% quick 503, 20% charges then hangs for 2h, else charges in 300ms.
-// A request with an idempotency key it has already seen is answered without charging again.
-const gateway = () => {
-  const charges: string[] = [];
-  const seen = new Set<string>();
-  return {
-    charges,
-    "gateway/charge": (req: ChargeRequest, io: Sim.WorldContext) => {
-      const roll = io.random();
-      if (roll < 0.3) return Sim.delay(200, { status: 503 as const });
-      if (req.key === undefined || !seen.has(req.key)) charges.push(req.order);
-      if (req.key !== undefined) seen.add(req.key);
-      return Sim.delay(roll < 0.5 ? 7_200_000 : 300, { status: 200 as const });
-    },
+export const withGateway =
+  <A, S extends Row>(program: Kyoot<A, S>) =>
+  () => {
+    const charges: string[] = [];
+    const seen = new Set<string>();
+    const handler = Gateway.handle((req) =>
+      Kyoot.gen(function* () {
+        const roll = yield* Random.next();
+        if (roll < 0.3) {
+          yield* Clock.sleep(200);
+          return { status: 503 as const };
+        }
+        if (req.key === undefined || !seen.has(req.key)) charges.push(req.order);
+        if (req.key !== undefined) seen.add(req.key);
+        yield* Clock.sleep(roll < 0.5 ? 7_200_000 : 300);
+        return { status: 200 as const };
+      }),
+    );
+    return program.pipe(handler, Fail.run).map((outcome) => ({ outcome, charges }));
   };
-};
 
-const chargedOnce = (r: Sim.SimResult<unknown, unknown, ReturnType<typeof gateway>>) => {
-  const n = r.world.charges.length;
-  return n <= 1 || `order charged ${n} times (${Sim.showExit(r.exit)})`;
+export const chargedOnce = (
+  r: Sim.SimResult<
+    { readonly outcome: Fail.Result<unknown, unknown>; readonly charges: readonly string[] },
+    unknown
+  >,
+) => {
+  if (!r.exit.ok) return `unexpected ${Sim.showExit(r.exit)}`;
+  const n = r.exit.value.charges.length;
+  return n <= 1 || `order charged ${n} times (${Sim.showExit(r.exit.value.outcome)})`;
 };
 
 export const naive = pay("order-42", 4_999, { idempotent: false });
 export const safe = pay("order-42", 4_999, { idempotent: true });
-export { chargedOnce, gateway };
 
-// A live gateway for the same key: a real 5ms round trip that always charges. Async.provide puts it
-// in every fiber, including the one Async.timeout forks for each attempt.
 export const liveGateway = () => {
   const charges: string[] = [];
-  const handle = <A, S extends Row>(k: Kyoot<A, S>) =>
+  const handlers = <A, S extends Row>(k: Kyoot<A, S>) =>
     k.pipe(
-      Gateway.handle((req, resume) =>
+      Gateway.handle((req) =>
         Async.fromPromise(
           () =>
             new Promise<{ status: 200 }>((resolve) =>
               setTimeout(() => (charges.push(req.order), resolve({ status: 200 })), 5),
             ),
-        ).flatMap(resume),
+        ),
       ),
     );
-  return { charges, handlers: Async.provide(handle) };
+  return { charges, handlers };
 };
 
 export const runLive = async () => {
@@ -94,8 +85,9 @@ if (import.meta.main) {
   const t0 = performance.now();
   let simulated = 0;
   let longest = 0;
+  const simSafe = withGateway(safe);
   for (let seed = 0; seed < 1000; seed++) {
-    const r = Sim.run(safe, { seed, world: gateway });
+    const r = Sim.run(simSafe, { seed });
     simulated += r.now;
     longest = Math.max(longest, r.now);
   }
@@ -104,7 +96,7 @@ if (import.meta.main) {
     `1000 runs, ${Sim.showTime(simulated)} of simulated time (longest ${Sim.showTime(longest)}) in ${ms}ms\n`,
   );
 
-  const found = Sim.explore(naive, { seeds: 1000, world: gateway, check: chargedOnce });
+  const found = Sim.explore(withGateway(naive), { seeds: 1000, check: chargedOnce });
   if (found.ok) throw new Error("expected a double charge");
   console.log(`Without an idempotency key, seed ${found.seed}: ${found.reason}\n`);
   const { shrunk } = found;
@@ -112,7 +104,7 @@ if (import.meta.main) {
   console.log(`    (${Sim.showShrink(shrunk)})\n`);
   console.log(Sim.format(shrunk.result.trace).replace(/^/gm, "    "));
 
-  const fixed = Sim.explore(safe, { seeds: 1000, world: gateway, check: chargedOnce });
+  const fixed = Sim.explore(simSafe, { seeds: 1000, check: chargedOnce });
   console.log(
     `\nWith an idempotency key: ${fixed.ok ? "all 1000 seeds charge at most once" : `seed ${fixed.seed} fails`}`,
   );

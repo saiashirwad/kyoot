@@ -23,7 +23,7 @@ const Service = Env.tag<{ readonly value: number }>()("bench-service");
 
 const lookups = Kyoot.gen(function* () {
   let sum = 0;
-  for (let index = 0; index < size; index++) sum += (yield* Service.get()).value;
+  for (let index = 0; index < size; index++) sum += (yield* Service).value;
   return sum;
 });
 

@@ -15,7 +15,6 @@ export interface Chat<T extends Tool = never> {
   gen<A>(schema: Schema<A>, input: string): K<A, Requires<T>>;
 }
 
-// A conversation: each ask/gen appends to `messages`, so later turns see earlier ones.
 export const chat = <T extends Tool = never>(options: Options<T> = {}): Chat<T> => {
   const messages: Message[] = [];
   const system: Message[] = options.prompt ? [{ role: "system", content: options.prompt }] : [];

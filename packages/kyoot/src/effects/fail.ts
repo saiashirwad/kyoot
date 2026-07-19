@@ -1,4 +1,4 @@
-import { catchDefect, makeHandler, makeIntercept, op, succeed, type Resume } from "../core.ts";
+import { catchDefect, makeHandler, makeIntercept, op, succeed } from "../core.ts";
 import type { AnyKyoot, Kyoot } from "../model.ts";
 import type { MergeAll, Op, Payload, Row } from "../types.ts";
 import { Result } from "./result.ts";
@@ -27,11 +27,6 @@ export const run = <A, S extends Row & { fail?: Op<unknown, never> }>(k: Kyoot<A
     handleFail(k.map(Result.ok), (e) => succeed(Result.fail(e))),
     (d) => succeed(Result.defect(d)),
   );
-
-export const resumeOrFail = <A, E, S extends Row & { fail?: Op<E, never> }>(
-  resume: Resume<A, { fail: Op<E, never> }>,
-  program: Kyoot<A, S>,
-) => program.pipe(catchAll((e: E) => resume.with(fail(e)))).flatMap((a) => resume(a));
 
 export const fromResult = <E, A = never>(r: Result<E, A>): Kyoot<A, FailRow<E>> => {
   if (r.ok) return succeed(r.value);

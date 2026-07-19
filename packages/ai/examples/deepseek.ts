@@ -6,7 +6,7 @@ import * as Random from "kyoot/random";
 import * as Var from "kyoot/var";
 import { AI, Deepseek, Events, Mode } from "@kyoot/ai";
 import { z } from "zod";
-import { Async, Clock, runPromise } from "kyoot/async";
+import { Async, runPromise } from "kyoot/async";
 
 const motions = [
   "Tabs are better than spaces",
@@ -28,7 +28,7 @@ const Verdict = z.object({
 const judge = (transcript: string) =>
   AI.gen(Verdict, `Who won this exchange?\n\n${transcript}`, {
     prompt: "You are a strict debate judge.",
-  }).pipe(Mode.config({ temperature: 1.3 }), Deepseek(), Emit.discard, Fail.orThrow, Clock.live);
+  }).pipe(Mode.config({ temperature: 1.3 }), Deepseek(), Emit.discard, Fail.orThrow);
 
 const Score = Var.tag<Record<"Ada" | "Linus", number>>()("score");
 
@@ -64,7 +64,6 @@ const [, score] = await debate.pipe(
   Log.print,
   Random.live,
   Fail.orThrow,
-  Clock.live,
   runPromise,
 );
 

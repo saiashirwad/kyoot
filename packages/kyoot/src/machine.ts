@@ -1,7 +1,7 @@
-import { KyootImpl, node, raise, succeed, unit } from "./core.ts";
+import { isKyoot, KyootImpl, makeHandler, makeOp, node, raise, succeed, unit } from "./core.ts";
 import type { AnyKyoot, OnOp, RuntimeResume } from "./model.ts";
 
-export type Outcome = "done" | "suspended" | "yielded";
+export type Outcome = "done" | "suspended" | "yielded" | "preempt";
 
 const STALE = "resume used outside the operation it answers";
 
@@ -46,20 +46,18 @@ class GenFrame implements Frame {
   }
 }
 
-// Handlers and masks are pushed once and never re-pushed, so `stack[f.index] === f` says whether f is live.
-// Everything a live frame's `prev` reaches is live too: popping it would have popped f first.
 class HandlerFrame implements Frame {
   readonly value?: undefined;
   readonly key: PropertyKey;
   readonly onOp: OnOp;
-  readonly answer: OnOp["answer"];
+  readonly direct: OnOp["direct"];
   readonly index: number;
   readonly prev: HandlerFrame | undefined;
 
   constructor(key: PropertyKey, onOp: OnOp, index: number, prev: HandlerFrame | undefined) {
     this.key = key;
     this.onOp = onOp;
-    this.answer = onOp.answer;
+    this.direct = onOp.direct;
     this.index = index;
     this.prev = prev;
   }
@@ -147,6 +145,8 @@ export class Machine {
   private mask: Mask | undefined;
   private current!: AnyKyoot;
   private remaining = Infinity;
+  preempt = false;
+  private allowNextOp = false;
 
   value: unknown;
   key: PropertyKey = "";
@@ -179,6 +179,41 @@ export class Machine {
   cancel(budget = Infinity): Outcome {
     this.current = this.cancelTo(0, unit);
     return this.run(budget);
+  }
+
+  snapshotHandlers(): ReadonlyArray<readonly [PropertyKey, OnOp]> {
+    const stack = this.stack;
+    const masks: Mask[] = [];
+    for (let m = this.mask; m !== undefined; m = m.prev) {
+      if (stack[m.index] === m) masks.push(m);
+    }
+    const result: Array<readonly [PropertyKey, OnOp]> = [];
+    for (let i = 0; i < stack.length; i++) {
+      const entry = stack[i];
+      if (!(entry instanceof HandlerFrame) || entry.key === "fail") continue;
+      let hidden = false;
+      for (let j = 0; j < masks.length; j++) {
+        const m = masks[j]!;
+        if (i >= m.handler.index && i < m.index) {
+          hidden = true;
+          break;
+        }
+      }
+      if (!hidden) result.push([entry.key, entry.onOp]);
+    }
+    return result;
+  }
+
+  private hasHandler(key: PropertyKey): boolean {
+    const stack = this.stack;
+    let m = this.mask;
+    while (m !== undefined && stack[m.index] !== m) m = m.prev;
+    for (let h = this.top(key); h !== undefined; h = h.prev) {
+      while (m !== undefined && m.handler.index > h.index) m = m.prev;
+      if (m !== undefined && h.index < m.index) continue;
+      return true;
+    }
+    return false;
   }
 
   push(entry: Entry): void {
@@ -234,6 +269,19 @@ export class Machine {
             this.current = new GenFrame(n.a()).value(undefined, this);
             break;
           case "op": {
+            if (
+              this.preempt &&
+              !this.allowNextOp &&
+              n.a !== "fail" &&
+              n.c === 0 &&
+              this.hasHandler(n.a)
+            ) {
+              this.key = n.a;
+              this.payload = n.b;
+              this.allowNextOp = true;
+              return "preempt";
+            }
+            this.allowNextOp = false;
             const next = this.perform(n.a, n.b, n.c);
             if (next === undefined) {
               this.key = n.a;
@@ -280,7 +328,7 @@ export class Machine {
       const entry = stack.pop();
       if (entry === undefined) {
         this.value = v;
-        // Dropping the backing store keeps V8 from pretenuring it: 25% on a 100-map runSync.
+
         stack.length = 0;
         this.handlers = undefined;
         this.mask = undefined;
@@ -327,8 +375,6 @@ export class Machine {
     return h;
   }
 
-  // Masks nest or are disjoint, and a mask hides [handler.index, index]. Walking handlers and masks
-  // downward together, a mask whose handler sits above the handler can't hide anything lower.
   private perform(key: PropertyKey, payload: unknown, skip: number): AnyKyoot | undefined {
     const stack = this.stack;
     const past = skip;
@@ -342,7 +388,15 @@ export class Machine {
         skip--;
         continue;
       }
-      if (h.answer !== undefined) return succeed(h.answer(payload));
+      if (h.direct !== undefined) {
+        const r = h.direct(payload);
+        if (!isKyoot(r)) return succeed(r);
+        const mask = new Mask(h, stack.length, this.mask);
+        this.mask = mask;
+        stack.push(mask);
+        const resume = resumer(mask);
+        return makeHandler("fail", r, (e) => resume.with(makeOp("fail", e))).flatMap(resume);
+      }
       const mask = new Mask(h, stack.length, this.mask);
       this.mask = mask;
       stack.push(mask);
@@ -361,3 +415,15 @@ export class Machine {
     return n._tag === "resumeWith" ? (n.b as AnyKyoot) : this.deliver(n.b);
   }
 }
+
+export const wrapHandlers = (
+  program: AnyKyoot,
+  inherited: ReadonlyArray<readonly [PropertyKey, OnOp]>,
+): AnyKyoot => {
+  let k = program;
+  for (let i = inherited.length - 1; i >= 0; i--) {
+    const [key, onOp] = inherited[i]!;
+    k = makeHandler(key, k, onOp);
+  }
+  return k;
+};

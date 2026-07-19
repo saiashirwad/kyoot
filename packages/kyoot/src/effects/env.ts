@@ -6,9 +6,8 @@ export type EnvRow<Id extends string, E> = {
   [K in `env/${Id}`]: Op<void, E>;
 };
 
-export interface Tag<Id extends string, E> extends Iterable<Kyoot<unknown, EnvRow<Id, E>>, E> {
+export interface Tag<Id extends string, E> extends Kyoot<E, EnvRow<Id, E>> {
   readonly key: `env/${Id}`;
-  get(): Kyoot<E, EnvRow<Id, E>>;
   readonly intercept: Intercept<`env/${Id}`, void, E>;
   provide(
     impl: E,
@@ -27,15 +26,13 @@ export const tag =
   <const Id extends string>(id: Id): Tag<Id, E> => {
     const env = effect<void, E>()(`env/${id}` as const);
     const get = env(undefined);
-    return {
+    return Object.assign(get, {
       key: env.key,
-      get: () => get,
-      [Symbol.iterator]: () => get[Symbol.iterator](),
       intercept: env.intercept,
       provide: (impl: E | Kyoot<E, Row>) => {
         const withValue = (e: E) => answering(env.key, () => e);
         if (!isKyoot(impl)) return withValue(impl as E);
         return (k: Kyoot<unknown, Row>) => impl.flatMap((e) => withValue(e)(k));
       },
-    } as Tag<Id, E>;
+    }) as Tag<Id, E>;
   };

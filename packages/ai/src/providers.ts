@@ -102,18 +102,16 @@ const complete = ({ url, model, apiKey }: Options, req: Request) =>
   });
 
 export const chatCompletions = (options: Options) =>
-  Model.handle((req, resume) =>
-    complete(options, req)
-      .pipe(
-        Retry.retry(
-          options.retry ?? {
-            times: 3,
-            delay: (n) => 500 * 2 ** n,
-            while: (e) => e instanceof ProviderError && (e.status === 429 || e.status >= 500),
-          },
-        ),
-      )
-      .flatMap(resume),
+  Model.handle((req) =>
+    complete(options, req).pipe(
+      Retry.retry(
+        options.retry ?? {
+          times: 3,
+          delay: (n) => 500 * 2 ** n,
+          while: (e) => e instanceof ProviderError && (e.status === 429 || e.status >= 500),
+        },
+      ),
+    ),
   );
 
 export const Deepseek = (options: Partial<Options> = {}) => {

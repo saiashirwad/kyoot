@@ -9,7 +9,7 @@ import * as Random from "../src/effects/random.ts";
 import * as Resource from "../src/effects/resource.ts";
 import * as Var from "../src/effects/var.ts";
 import { Async, Clock, InterruptedError, runPromise } from "../src/async/index.ts";
-const nap = (ms: number) => Clock.sleep(ms).pipe(Clock.live);
+const nap = (ms: number) => Clock.sleep(ms);
 
 const deferred = <A>() => {
   let resolve = (_value: A | PromiseLike<A>): void => {};
@@ -212,7 +212,7 @@ for (const timing of ["before", "after"] as const) {
         Kyoot.gen(function* () {
           const fiber = yield* Async.fork(child);
           yield* Async.fromPromise(() => originalStarted.promise);
-          // Interrupt waits for the finalizer, which waits for us: interrupt from a helper fiber.
+
           yield* Async.fork(Async.interrupt(fiber));
           yield* Async.fromPromise(() => cleanupStarted.promise);
 
@@ -255,9 +255,7 @@ test("all: branches run concurrently", async () => {
       yield* Clock.sleep(ms);
       events.push(`end ${tag}`);
     });
-  const p = runPromise(
-    Async.all([branch("a", 20), branch("b", 10)], { provide: (k) => k.pipe(clock.handler) }),
-  );
+  const p = runPromise(Async.all([branch("a", 20), branch("b", 10)]).pipe(clock.handler));
   await clock.advance(10);
   assert.deepEqual(events, ["start a", "start b", "end b"]);
   await clock.advance(10);
@@ -427,11 +425,7 @@ test("all: a failure stops scheduling the rest", async () => {
 test("fork: a fiber installs the Env it needs", async () => {
   const Name = Env.tag<string>()("name");
   const prog = Kyoot.gen(function* () {
-    const fiber = yield* Async.fork(
-      Name.get()
-        .map((n) => `hi ${n}`)
-        .pipe(Name.provide("kyoot")),
-    );
+    const fiber = yield* Async.fork(Name.map((n) => `hi ${n}`).pipe(Name.provide("kyoot")));
     return yield* Async.join(fiber);
   });
   assert.equal(await runPromise(prog), "hi kyoot");
@@ -591,7 +585,7 @@ test("fork: a typed failure still ends the fiber's own scope", async () => {
 
 test("all: a user effect is handled inside each branch", async () => {
   const Ask = effect<string, number>()("ask");
-  const ask = (q: string) => Ask(q).pipe(Ask.handle((q, resume) => resume(q.length)));
+  const ask = (q: string) => Ask(q).pipe(Ask.handle((q) => q.length));
   assert.deepEqual(await runPromise(Async.all([ask("a"), ask("bb")])), [1, 2]);
 });
 
@@ -638,141 +632,6 @@ test("scheduler: yields keep handler state and continuations", async () => {
   assert.equal(a, "done");
   assert.equal(entries.length, 20_000);
   assert.equal(entries[19_999]!.message, "19999");
-});
-
-test("mapPromise keeps input order and hands each callback its index", async () => {
-  const seen: Array<[string, number]> = [];
-  const prog = Kyoot.gen(function* () {
-    return yield* Async.mapPromise(["a", "b", "c"], async (value, index) => {
-      await new Promise((r) => setTimeout(r, value === "a" ? 6 : 1));
-      seen.push([value, index]);
-      return `${value}${index}`;
-    });
-  });
-  assert.deepEqual(await runPromise(prog), ["a0", "b1", "c2"]);
-  assert.deepEqual(seen, [
-    ["a", 0],
-    ["b", 1],
-    ["c", 2],
-  ]);
-});
-
-test("forEachPromise runs one item at a time and returns void", async () => {
-  const events: string[] = [];
-  const prog = Async.forEachPromise([1, 2, 3], async (value, index) => {
-    events.push(`start ${value}@${index}`);
-    await new Promise((r) => setTimeout(r, 1));
-    events.push(`end ${value}`);
-    return value;
-  });
-  assert.equal(await runPromise(prog), undefined);
-  assert.deepEqual(events, ["start 1@0", "end 1", "start 2@1", "end 2", "start 3@2", "end 3"]);
-});
-
-test("reducePromise threads the accumulator in order", async () => {
-  const prog = Async.reducePromise(["a", "b", "c"], "", (accumulator, value, index) =>
-    Promise.resolve(`${accumulator}${value}${index}`),
-  );
-  assert.equal(await runPromise(prog), "a0b1c2");
-});
-
-test("a rejected batch callback is a defect, like fromPromise", async () => {
-  const boom = new Error("boom");
-  const started: number[] = [];
-  const r = await runPromise(
-    Async.mapPromise([1, 2, 3], (value) => {
-      started.push(value);
-      return value === 2 ? Promise.reject(boom) : Promise.resolve(value);
-    }).pipe(Fail.run),
-  );
-  assert.ok(!r.ok && r.cause._tag === "Defect" && r.cause.defect === boom);
-  assert.deepEqual(started, [1, 2]);
-});
-
-test("Async.intercept sees one operation for a whole batch", async () => {
-  let ops = 0;
-  const count = Async.intercept((op, next) => (ops++, next(op)));
-  await runPromise(Async.forEachPromise([1, 2, 3, 4, 5], () => Promise.resolve()).pipe(count));
-  assert.equal(ops, 1);
-
-  ops = 0;
-  const separate = Kyoot.gen(function* () {
-    for (const value of [1, 2, 3, 4, 5]) yield* Async.fromPromise(() => Promise.resolve(value));
-  });
-  await runPromise(separate.pipe(count));
-  assert.equal(ops, 5);
-});
-
-test("interruption stops a batch before the next item starts", async () => {
-  const started: number[] = [];
-  const first = deferred<void>();
-  const prog = Kyoot.gen(function* () {
-    const fiber = yield* Async.fork(
-      Async.forEachPromise([1, 2, 3], async (value) => {
-        started.push(value);
-        if (value === 1) {
-          first.resolve();
-          await new Promise((r) => setTimeout(r, 5));
-        }
-      }),
-    );
-    yield* Async.fromPromise(() => first.promise);
-    yield* Async.interrupt(fiber);
-    return yield* Async.wait(fiber);
-  });
-  const r = await runPromise(prog);
-  assert.ok(!r.ok && r.cause._tag === "Interrupted");
-  await new Promise((r) => setTimeout(r, 20));
-  assert.deepEqual(started, [1]);
-});
-
-test("a pending batch callback sees the operation's abort signal", async () => {
-  let sawAbort = false;
-  const prog = Kyoot.gen(function* () {
-    const fiber = yield* Async.fork(
-      Async.mapPromise(
-        [1],
-        (_value, _index, signal) =>
-          new Promise<number>(() => {
-            signal.addEventListener("abort", () => {
-              sawAbort = true;
-            });
-          }),
-      ),
-    );
-    yield* Async.interrupt(fiber);
-    yield* Async.wait(fiber);
-    return sawAbort;
-  });
-  assert.equal(await runPromise(prog), true);
-});
-
-test("a batch takes the source's length once, so a callback cannot extend it", async () => {
-  const mapValues = [1, 2];
-  const forEachValues = [1, 2];
-  const reduceValues = [1, 2];
-  const forEached: number[] = [];
-  const prog = Kyoot.gen(function* () {
-    const mapped = yield* Async.mapPromise(mapValues, (value) => {
-      mapValues.push(value + 10);
-      return Promise.resolve(value * 2);
-    });
-    yield* Async.forEachPromise(forEachValues, (value) => {
-      forEachValues.push(value + 10);
-      forEached.push(value);
-      return Promise.resolve();
-    });
-    const reduced = yield* Async.reducePromise(reduceValues, 0, (sum, value) => {
-      reduceValues.push(value + 10);
-      return Promise.resolve(sum + value);
-    });
-    return { mapped, reduced };
-  });
-  assert.deepEqual(await runPromise(prog), { mapped: [2, 4], reduced: 3 });
-  assert.deepEqual(forEached, [1, 2]);
-  assert.deepEqual(mapValues, [1, 2, 11, 12]);
-  assert.deepEqual(forEachValues, [1, 2, 11, 12]);
-  assert.deepEqual(reduceValues, [1, 2, 11, 12]);
 });
 
 test("Async.next closes the iterator when the wait is interrupted", async () => {

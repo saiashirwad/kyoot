@@ -1,30 +1,13 @@
-/**
- * The last concert ticket: a check-then-act race that ordinary tests miss.
- *
- * buyTicket reads how many tickets are left, charges the card, then writes the new count. Each step
- * is an ordinary declared effect (db/get, payments/charge, ...): in production a handler answers it
- * with an await on a real database or payment API. Run alone, or one fan after the other, it is
- * correct. Run two fans at once and, in some interleavings, both read "1 left" and both are charged
- * for the same seat.
- *
- * Sim.explore runs the program under 1000 seeded schedules, finds one that oversells, prints the
- * interleaving, replays the seed to show it reproduces exactly, then checks a compare-and-set fix.
- * Finally the very same programs run under runPromise, on real fibers, against live handlers.
- *
- *   node packages/kyoot/examples/sim/tickets.ts
- */
-import { effect, Kyoot, type Row } from "../../src/index.ts";
+import { effect, Kyoot, service, type Row } from "../../src/index.ts";
 import { Async, runPromise } from "../../src/async/index.ts";
 import * as Sim from "../../src/sim/index.ts";
 
-// The outside world, declared as ordinary effects. Sim answers them from a fake world; in
-// production a handler does (see `live` below).
-const Db = {
-  get: effect<string, number>()("db/get"),
-  set: effect<{ key: string; value: number }, void>()("db/set"),
-  // Writes only if the value is still `expected`; answers whether it did.
-  cas: effect<{ key: string; expected: number; value: number }, boolean>()("db/cas"),
-};
+const Db = service("db", {
+  get: effect<string, number>(),
+  set: effect<{ key: string; value: number }, void>(),
+
+  cas: effect<{ key: string; expected: number; value: number }, boolean>(),
+});
 const Charge = effect<{ fan: string; cents: number }, void>()("payments/charge");
 
 export const buyTicket = (fan: string) =>
@@ -36,7 +19,6 @@ export const buyTicket = (fan: string) =>
     return `${fan}: got a ticket`;
   });
 
-// Fixed: claim the seat atomically first (retrying if someone else got there), then charge.
 export const buyTicketSafely = (fan: string) =>
   Kyoot.gen(function* () {
     while (true) {
@@ -59,40 +41,41 @@ export const atTheSameTimeSafely = Async.all(
   names,
 );
 
-// A fresh world per run: one ticket left, and a ledger of charges.
-export const world = () => {
-  const db = new Map([["tickets", 1]]);
-  const charged: string[] = [];
-  return {
-    charged,
-    "db/get": (key: string) => db.get(key) ?? 0,
-    "db/set": ({ key, value }: { key: string; value: number }) => void db.set(key, value),
-    "db/cas": ({ key, expected, value }: { key: string; expected: number; value: number }) =>
-      db.get(key) === expected && (db.set(key, value), true),
-    "payments/charge": ({ fan }: { fan: string }) => void charged.push(fan),
+export const withStore =
+  <A, S extends Row>(program: Kyoot<A, S>) =>
+  () => {
+    const db = new Map([["tickets", 1]]);
+    const charged: string[] = [];
+    return program
+      .pipe(
+        Db.handle({
+          get: (key) => db.get(key) ?? 0,
+          set: ({ key, value }) => void db.set(key, value),
+          cas: ({ key, expected, value }) => db.get(key) === expected && (db.set(key, value), true),
+        }),
+        Charge.handle(({ fan }) => void charged.push(fan)),
+      )
+      .map((value) => ({ value, charged }));
   };
-};
 
-// Live handlers for the same keys: an in-memory store behind a promise and a millisecond of real
-// latency, the shape a database or payments client has. Async.provide installs them in every fiber.
 export const live = () => {
   const db = new Map([["tickets", 1]]);
   const charged: string[] = [];
   const io = <A>(f: () => A) =>
     Async.fromPromise(() => new Promise<A>((resolve) => setTimeout(() => resolve(f()), 1)));
-  const handle = <A, S extends Row>(k: Kyoot<A, S>) =>
+  const handlers = <A, S extends Row>(k: Kyoot<A, S>) =>
     k.pipe(
-      Db.get.handle((key, resume) => io(() => db.get(key) ?? 0).flatMap(resume)),
-      Db.set.handle(({ key, value }, resume) => io(() => void db.set(key, value)).flatMap(resume)),
-      Db.cas.handle(({ key, expected, value }, resume) =>
-        io(() => db.get(key) === expected && (db.set(key, value), true)).flatMap(resume),
-      ),
-      Charge.handle(({ fan }, resume) => io(() => void charged.push(fan)).flatMap(resume)),
+      Db.handle({
+        get: (key) => io(() => db.get(key) ?? 0),
+        set: ({ key, value }) => io(() => void db.set(key, value)),
+        cas: ({ key, expected, value }) =>
+          io(() => db.get(key) === expected && (db.set(key, value), true)),
+      }),
+      Charge.handle(({ fan }) => io(() => void charged.push(fan))),
     );
-  return { charged, handlers: Async.provide(handle) };
+  return { charged, handlers };
 };
 
-// Runs the two fans for real: runPromise gives each one a real fiber.
 export const runLive = async (options: { readonly safely?: boolean } = {}) => {
   const { charged, handlers } = live();
   const value = options.safely
@@ -101,17 +84,19 @@ export const runLive = async (options: { readonly safely?: boolean } = {}) => {
   return { value, charged };
 };
 
-// The invariant: never charge more fans than there were tickets.
-export const noOversell = (r: { world: ReturnType<typeof world> }) =>
-  r.world.charged.length <= 1 || `sold 1 ticket to ${r.world.charged.length} fans`;
+export const noOversell = (r: Sim.SimResult<{ readonly charged: readonly string[] }, unknown>) =>
+  !r.exit.ok ||
+  r.exit.value.charged.length <= 1 ||
+  `sold 1 ticket to ${r.exit.value.charged.length} fans`;
 
 if (import.meta.main) {
   const indent = (s: string) => s.replace(/^/gm, "    ");
 
-  const plain = Sim.run(oneAfterTheOther, { seed: 0, world });
+  const plain = Sim.run(withStore(oneAfterTheOther), { seed: 0 });
   console.log(`1. One fan after the other: ${Sim.showExit(plain.exit)}  (passes)\n`);
 
-  const found = Sim.explore(atTheSameTime, { seeds: 1000, world, check: noOversell });
+  const simRace = withStore(atTheSameTime);
+  const found = Sim.explore(simRace, { seeds: 1000, check: noOversell });
   if (found.ok) throw new Error("expected to find the oversell");
   console.log(
     `2. Two fans at once, 1000 schedules: seed ${found.seed} fails after ${found.runs} runs`,
@@ -119,7 +104,7 @@ if (import.meta.main) {
   console.log(`   ${found.reason}: ${Sim.showExit(found.result.exit)}`);
   let failing = 0;
   for (let seed = 0; seed < 1000; seed++) {
-    if (noOversell(Sim.run(atTheSameTime, { seed, world })) !== true) failing++;
+    if (noOversell(Sim.run(simRace, { seed })) !== true) failing++;
   }
   console.log(`   (${failing} of 1000 schedules oversell; a normal test runs exactly one)\n`);
   const { shrunk } = found;
@@ -127,9 +112,8 @@ if (import.meta.main) {
   console.log(`   ${Sim.showShrink(shrunk)}\n`);
   console.log(indent(Sim.format(shrunk.result.trace)));
 
-  const replay = Sim.run(atTheSameTime, {
+  const replay = Sim.run(simRace, {
     seed: found.seed,
-    world,
     strategy: Sim.replay(shrunk.result.choices),
   });
   const same = Sim.format(replay.trace) === Sim.format(shrunk.result.trace);
@@ -138,7 +122,7 @@ if (import.meta.main) {
   );
 
   const t0 = performance.now();
-  const fixed = Sim.explore(atTheSameTimeSafely, { seeds: 1000, world, check: noOversell });
+  const fixed = Sim.explore(withStore(atTheSameTimeSafely), { seeds: 1000, check: noOversell });
   const ms = (performance.now() - t0).toFixed(0);
   console.log(
     `4. With compare-and-set: ${fixed.ok ? `all ${fixed.runs} schedules pass` : `seed ${fixed.seed} fails`} (${ms}ms)`,

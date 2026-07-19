@@ -1,7 +1,3 @@
-// Which runnable fiber goes next. A strategy makes a chooser per run; the scheduler asks it once per
-// step and records the index it answers, so any run can be replayed with Sim.replay(result.choices).
-
-// Given the runnable fibers' ids (in scheduler order) and the step number, answers an index into them.
 export type Chooser = (runnable: ReadonlyArray<number>, step: number) => number;
 
 export interface Strategy {
@@ -9,7 +5,6 @@ export interface Strategy {
   chooser(seed: number): Chooser;
 }
 
-// mulberry32: small, fast and good enough to pick fibers.
 export const prng = (seed: number) => {
   let s = seed | 0;
   return () => {
@@ -20,14 +15,12 @@ export const prng = (seed: number) => {
   };
 };
 
-// `count` distinct steps in [0, steps).
 const points = (r: () => number, count: number, steps: number) => {
   const out = new Set<number>();
   while (out.size < Math.min(count, steps)) out.add(Math.floor(r() * steps));
   return [...out];
 };
 
-// Uniform over the runnable fibers at every step. The default.
 export const random = (): Strategy => ({
   name: "random",
   chooser: (seed) => {
@@ -36,13 +29,6 @@ export const random = (): Strategy => ({
   },
 });
 
-/**
- * PCT (Burckhardt et al., 2010). Each fiber gets a random priority and the highest runnable one
- * always runs; at depth-1 random steps the fiber about to run is demoted below everyone. A bug that
- * needs d specific ordering constraints is hit with probability about 1 / (fibers * steps^(d-1))
- * per run, instead of shrinking exponentially with the schedule length as under random choice.
- * `steps` is a guess at how many scheduling steps a run takes (change points land in [0, steps)).
- */
 export const pct = (
   options: { readonly depth?: number; readonly steps?: number } = {},
 ): Strategy => {
@@ -52,7 +38,7 @@ export const pct = (
     chooser: (seed) => {
       const r = prng(seed ^ 0x9e3779b9);
       const priority = new Map<number, number>();
-      // The i-th change point demotes to priority i, below every initial one (which are >= depth).
+
       const demote = new Map(points(r, depth - 1, steps).map((step, i) => [step, i]));
       const best = (runnable: ReadonlyArray<number>) => {
         let at = 0;
@@ -75,10 +61,6 @@ export const pct = (
   };
 };
 
-/**
- * Bounded preemption (as in CHESS): keep running the same fiber while it can, and switch away from
- * a runnable fiber only at `preemptions` random steps. Switching because it blocked is free.
- */
 export const bounded = (
   options: { readonly preemptions?: number; readonly steps?: number } = {},
 ): Strategy => {
@@ -104,11 +86,6 @@ export const bounded = (
   };
 };
 
-/**
- * Replays recorded choices (SimResult.choices). Indices are taken modulo the runnable count and
- * missing ones default to 0, so an edited or shortened list still runs: a shrinker can drop or
- * change choices freely. Pass the original seed too if the world uses random().
- */
 export const replay = (choices: ReadonlyArray<number>): Strategy => ({
   name: "replay",
   chooser: () => (runnable, step) => (choices[step] ?? 0) % runnable.length,

@@ -26,9 +26,9 @@ const step = (seed: number) => {
 export const seeded = (seed: number) =>
   random.handleWith(() => {
     let s = seed;
-    return (_, resume) => {
+    return () => {
       const [x, s2] = step(s);
       s = s2;
-      return resume(x);
+      return x;
     };
   });

@@ -7,7 +7,7 @@ export type RuntimeResume = ((value: any) => AnyKyoot) & {
 };
 
 export type OnOp = ((payload: any, resume: RuntimeResume, past: number) => AnyKyoot) & {
-  answer?: (payload: any) => unknown;
+  direct?: (payload: any) => unknown;
 };
 
 interface Pipeable {

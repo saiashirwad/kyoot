@@ -41,15 +41,10 @@ const flakyModel = (failures: number) =>
         return reply;
       });
 
-    return (prompt, resume) =>
-      complete(prompt)
-        .pipe(Retry.retry({ times: 3, delay: (n) => 50 * 2 ** n }))
-        .flatMap(resume);
+    return (prompt) => complete(prompt).pipe(Retry.retry({ times: 3, delay: (n) => 50 * 2 ** n }));
   });
 
-const localSearch = Search.handle(({ query }, resume) =>
-  resume([`${query} → doc 1`, `${query} → doc 2`]),
-);
+const localSearch = Search.handle(({ query }) => [`${query} → doc 1`, `${query} → doc 2`]);
 
 const program = agent("why is the sky blue?").pipe(
   flakyModel(1),
@@ -57,7 +52,6 @@ const program = agent("why is the sky blue?").pipe(
   Emit.forEach((token: string) => process.stdout.write(`${token} `)),
   Log.print,
   Fail.run,
-  Clock.live,
 );
 
 const answer = await Async.timeout(5_000, program).pipe(Fail.orThrow, runPromise);

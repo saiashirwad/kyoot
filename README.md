@@ -2,38 +2,11 @@
 
 Typed algebraic effects for TypeScript.
 
-A program's type lists the effects it still needs. Handlers are plain functions; each one answers an effect and removes it from the type. When nothing is left, the program can run: synchronously, on promises, one step at a time from a host, or on a seeded scheduler that searches for races.
+- **One open effect model.** Errors, dependencies, state, streams, resources, time, and concurrency are all uniform effects in a single extensible row — no fixed error or context channels.
+- **Discharged by type.** Performing an effect adds it to the program's type; handling it removes it. A program only runs once every effect is interpreted.
+- **Swappable interpreters.** Because execution itself is just interpretation, the same program runs synchronously (`Kyoot.runSync`), on promises and fibers (`runPromise`), suspended one effect at a time or replayed from a log (`Kyoot.step` / `Journal.step`), or on a deterministic scheduler that searches for races (`Sim.explore`).
 
-- [Example](#example)
-- [Effects and handlers](#effects-and-handlers)
-- [Running a program](#running-a-program)
-- [Driving a program from a host](#driving-a-program-from-a-host)
-- [Built-in effects](#built-in-effects)
-- [Concurrency](#concurrency)
-- [Simulation](#simulation)
-- [Packages](#packages)
-- [Naming](#naming)
-- [Development](#development)
-
-## Example
-
-```ts
-import { effect, Kyoot } from "kyoot";
-
-const Ask = effect<string, string>()("ask");
-
-const program = Kyoot.gen(function* () {
-  const name = yield* Ask("name?");
-  return `hello ${name}`;
-}); // Kyoot<string, { ask: Op<string, string> }>
-
-const handled = program.pipe(Ask.handle((_question, resume) => resume("ada")));
-Kyoot.runSync(handled); // "hello ada"
-```
-
-## Effects and handlers
-
-`effect<P, A>()(key)` declares an effect with payload `P` and answer `A`. Performing it adds `key` to the program's type.
+## Quick start
 
 ```ts
 import { effect, Kyoot } from "kyoot";
@@ -48,169 +21,118 @@ const greet = (id: string) =>
     if (!user) return yield* Fail.fail(`no user ${id}`);
     yield* Log.info(`greeting ${user.name}`);
     return `hello ${user.name}`;
-  }); // needs "db/user", "fail" and "log"
+  });
 
 const users = new Map([["1", { name: "ada" }]]);
 
 greet("1").pipe(
-  FindUser.handle((id, resume) => resume(users.get(id))),
+  FindUser.handle((id) => users.get(id)),
   Log.print,
   Fail.run,
   Kyoot.runSync,
 ); // { ok: true, value: "hello ada" }
 ```
 
-Running `greet` with any of those handlers missing is a type error. In tests, swap `Log.print` for `Log.collect` and the map for a fixture.
-
-Each declared effect has:
-
-| Method               | Use                                                                            |
-| -------------------- | ------------------------------------------------------------------------------ |
-| `X.handle(f)`        | Answer the effect. `f` gets the payload and `resume`, and may perform effects. |
-| `X.handleWith(make)` | Same, with state created fresh for each run.                                   |
-| `X.intercept(f)`     | Observe, rewrite or deny the effect, then pass it on with `next`.              |
-
-## Running a program
-
-- `Kyoot.runSync(program)` runs a program with no effects left.
-- `runPromise(program)` from `kyoot/async` runs one that also does async work.
-- `Kyoot.step(program)` hands each effect to the caller. See below.
-
-## Driving a program from a host
-
-`Kyoot.step` pauses at each effect the program still needs. The host reads `key` and `payload` and answers with `resume`. The program does no IO itself, so the host decides how each request is answered: from a UI, a server, a queue, or a test script.
-
-Here an order flow is plain code: a loop that collects items, a confirmation and a charge. The host answers from a UI.
+Running `greet` with any handler missing is a type error. Group related effects with `service`:
 
 ```ts
-const Ask = effect<string, string>()("ui/ask");
-const Confirm = effect<string, boolean>()("ui/confirm");
-const Charge = effect<{ cents: number }, string>()("payments/charge");
+import { effect, service } from "kyoot";
 
-const order = Kyoot.gen(function* () {
-  const items: string[] = [];
-  while (true) {
-    const item = yield* Ask("Add an item, or 'done'");
-    if (item === "done") break;
-    items.push(item);
-  }
-  if (items.length === 0) return "empty cart";
+const Db = service("db", {
+  get: effect<string, number>(),
+  set: effect<{ key: string; value: number }, void>(),
+});
+```
 
-  const cents = items.length * 1_200;
-  const ok = yield* Confirm(`Pay $${cents / 100} for ${items.join(", ")}?`);
-  if (!ok) return "cancelled";
+Every effect (and service) provides:
 
-  const receipt = yield* Charge({ cents });
-  return `paid, receipt ${receipt}`;
-}); // Kyoot<string, { "ui/ask": ...; "ui/confirm": ...; "payments/charge": ... }>
+- `handle(f)` / `handleWith(make)` — answer directly with a value or a `Kyoot` program (`handleWith` creates fresh state per run).
+- `control(f)` — `(payload, resume)` for handlers that abort or wrap the continuation.
+- `intercept(f)` — `(payload, next)` to observe, rewrite, or deny an effect before passing it on.
 
+## Stepping & durable replay
+
+`Kyoot.step` pauses at each unhandled effect so a host (UI, server, test harness) can drive the program directly. Checking `step.key` narrows `step.payload` and `step.resume`.
+
+```ts
 let step = Kyoot.step(order);
 while (!step.done) {
   switch (step.key) {
     case "ui/ask":
       step = step.resume(await prompt(step.payload));
       break;
-    case "ui/confirm":
-      step = step.resume(await confirm(step.payload));
-      break;
     case "payments/charge":
       step = step.resume(await payments.charge(step.payload.cents));
       break;
   }
 }
-step.value; // "paid, receipt ch_123"
 ```
 
-`step.key` is one of the effects in the program's type, and checking it narrows `payload` and what `resume` accepts. Each `step` is the flow paused at a point in the code, so this is a state machine without a state enum ([`step.ts`](packages/kyoot/examples/step.ts)).
+Use `Journal.step(program, journal)` from `kyoot/journal` to record each answer and replay deterministically across restarts ([`step.ts`](packages/kyoot/examples/step.ts), [`journal.ts`](packages/kyoot/examples/journal.ts)).
 
-A test drives the same loop with scripted answers. [`host.ts`](packages/ai/examples/host.ts) does this for an AI agent, answering `ai/model`, `ai/approve` and a tool call, and records every request.
+## Concurrency & simulation
 
-- `cancel()` unwinds the program, running `finally` blocks and releasing resources. A step also cleans up when declared with `using`.
-- Each step can be resumed once.
-- A paused step lives in memory. It doesn't survive a process restart.
-
-## Built-in effects
-
-| Import           | Provides                                                      | Handlers                                    |
-| ---------------- | ------------------------------------------------------------- | ------------------------------------------- |
-| `kyoot/fail`     | `fail`, `catchAll`, `catchTag`, `mapError`                    | `run`, `orThrow`                            |
-| `kyoot/emit`     | `value`, a stream of values out of a program                  | `collect`, `forEach`, `discard`             |
-| `kyoot/env`      | `tag`, typed dependencies                                     | `provide`                                   |
-| `kyoot/var`      | `tag`, local state with `get`, `set`, `update`                | `run(initial)`                              |
-| `kyoot/log`      | `debug`, `info`, `warn`, `error`                              | `print`, `collect`, `discard`               |
-| `kyoot/random`   | `next`, `int`                                                 | `live`, `seeded(seed)`                      |
-| `kyoot/resource` | `acquire(open, close)`, released in reverse order on any exit | `run`                                       |
-| `kyoot/async`    | `Async`, `Clock`, `Retry`                                     | `runPromise`, `Clock.live`, `Clock.virtual` |
-| `kyoot/sim`      | The `Async` effects, on a seeded scheduler                    | `Sim.run`, `Sim.explore`                    |
-
-## Concurrency
-
-`Async.fork`, `join`, `all`, `race`, `timeout` and `sleep` are effects. `runPromise` answers them with real fibers and timers.
+`Async.fork`, `join`, `all`, `race`, `timeout`, and `Clock.sleep` are effects. `runPromise` runs them on real fibers and timers; handlers cross forks automatically.
 
 ```ts
 const both = Async.all([buyTicket("alice"), buyTicket("bob")]);
-await runPromise(both.pipe(Async.provide(liveDb)));
+await runPromise(both.pipe(liveDb));
 ```
 
-Handlers don't cross a fork. `Async.provide(handler)` installs one in every fiber.
-
-## Simulation
-
-`kyoot/sim` runs the same program on a seeded scheduler with virtual time. Your own effects are answered by a fake `world`, and `check` is an invariant over the result.
+`kyoot/sim` runs the exact same program — with ordinary Kyoot handlers — on a seeded scheduler with virtual time, finding and shrinking race conditions ([`examples/sim/tickets.ts`](packages/kyoot/examples/sim/tickets.ts)):
 
 ```ts
-const found = Sim.explore(both, { seeds: 1000, world, check: noOversell });
+const found = Sim.explore(withStore(both), { seeds: 1000, check: noOversell });
 ```
-
-`explore` runs schedules until one breaks the invariant, then shrinks it. For [`examples/sim/tickets.ts`](packages/kyoot/examples/sim/tickets.ts), where two fans buy the last ticket:
 
 ```text
 main   fork alice
        fork bob
        join alice
-alice  db/get "tickets" → 1
-bob    db/get "tickets" → 1
+alice  db/get "tickets"
+       payments/charge {"fan":"alice","cents":9900}
+bob    db/get "tickets"
        payments/charge {"fan":"bob","cents":9900}
        db/set {"key":"tickets","value":0}
        done: ok
-alice  payments/charge {"fan":"alice","cents":9900}
-       db/set {"key":"tickets","value":0}
+alice  db/set {"key":"tickets","value":0}
        done: ok
 main   join bob
        done: ok ["alice: got a ticket","bob: got a ticket"]
 ```
 
-`Sim.run(program, { strategy: Sim.replay(choices) })` replays a schedule exactly.
+Replay any schedule exactly with `Sim.run(program, { seed, strategy: Sim.replay(choices) })`.
 
-- The clock moves only when every fiber is waiting, so hours of timeouts and backoff run in milliseconds.
-- During a run, `Date.now`, `performance.now`, `Math.random`, timers, `fetch` and `crypto` randomness throw. Pass `{ guard: false }` to allow them. Module-level code is not covered.
-- A world responder can return `Sim.fail(error)` to fail with the program's typed error.
+## Modules
+
+| Import           | What it provides                                                 |
+| ---------------- | ---------------------------------------------------------------- |
+| `kyoot`          | `Kyoot`, `effect`, `service`, `ensuring`, `catchDefect`          |
+| `kyoot/fail`     | `fail`, `catchAll`, `catchTag`, `mapError`, `run`, `orThrow`     |
+| `kyoot/emit`     | `value`, `fromIterable`, `collect`, `forEach`, `discard`         |
+| `kyoot/env`      | `tag` (yieldable dependency), `provide`                          |
+| `kyoot/var`      | `tag` (scoped state: `get`, `set`, `update`, `run`)              |
+| `kyoot/log`      | `debug`, `info`, `warn`, `error`, `print`, `collect`, `discard`  |
+| `kyoot/random`   | `next`, `int`, `live`, `seeded`                                  |
+| `kyoot/resource` | `acquire(open, close)`, `run`                                    |
+| `kyoot/journal`  | `step`, `Diverged`                                               |
+| `kyoot/async`    | `Async`, `Clock`, `Retry`, `runPromise`, `runFiber`              |
+| `kyoot/sim`      | `run`, `explore`, `shrink`, `random`, `bounded`, `pct`, `replay` |
 
 ## Packages
 
-| Package                                | Contents                                                          |
-| -------------------------------------- | ----------------------------------------------------------------- |
-| [`kyoot`](packages/kyoot)              | Core, built-in effects, `kyoot/async`, `kyoot/sim`                |
-| [`@kyoot/ai`](packages/ai)             | Models, tools and providers as effects                            |
-| [`@kyoot/platform`](packages/platform) | File system and process effects, with Node and in-memory handlers |
-
-## Naming
-
-- `X.run` is an effect's default handler (`Fail.run`, `Var.run`, `Resource.run`).
-- Other handlers are named by behaviour, the same way across effects: `live`, `virtual`, `manual`, `seeded`, `print`, `forEach(f)`, `collect`, `discard`. `provide` supplies a service.
-- Functions that aren't handlers aren't named like them (`Retry.retry`).
-- Each operation has its own key. `Var` has `var/<id>/get`, `var/<id>/set` and `var/<id>/update`, so you can intercept only sets.
+- [`kyoot`](packages/kyoot) — core, built-in effects, `kyoot/async`, `kyoot/sim`, `kyoot/journal`
+- [`@kyoot/ai`](packages/ai) — language models, tools, and providers as effects
+- [`@kyoot/platform`](packages/platform) — file system and process effects with Node and in-memory handlers
 
 ## Development
 
-Requires Node 22.18+, which runs TypeScript directly.
+Requires Node 22.18+.
 
 ```sh
 pnpm install
 node packages/kyoot/examples/sim/tickets.ts
-pnpm check   # format, lint, typecheck, test
+pnpm check
 ```
-
-Examples live in [`packages/kyoot/examples`](packages/kyoot/examples), [`packages/ai/examples`](packages/ai/examples) and [`packages/platform/examples`](packages/platform/examples).
 
 MIT licensed. See [LICENSE](LICENSE).

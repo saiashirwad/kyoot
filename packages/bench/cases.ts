@@ -22,7 +22,6 @@ export type CaseName = keyof typeof cases;
 
 export const caseNames = Object.keys(cases) as CaseName[];
 
-/** `run` is timed. `read` turns its result into the case's `expected` value and is not timed. */
 export type Entry = { readonly run: () => unknown; readonly read?: (result: never) => unknown };
 
 export type Library = Record<CaseName, Entry>;

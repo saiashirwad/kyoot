@@ -8,19 +8,19 @@ const Ask = effect<string, string>()("ask");
 const Other = effect<string, string>()("other");
 const Poke = effect<void, string>()("poke");
 
-const answer = (name: string) => Ask.handle((q, resume) => resume(`${q}@${name}`));
+const answer = (name: string) => Ask.handle((q) => `${q}@${name}`);
 
 test("an op from handler code skips every handler between that handler and the op", () => {
   const program = Poke().pipe(
-    Ask.handle((q, resume) => resume(`${q}@masked`)),
-    Other.handle((q, resume) => resume(`${q}@masked`)),
-    Poke.handle((_, resume) =>
+    Ask.handle((q) => `${q}@masked`),
+    Other.handle((q) => `${q}@masked`),
+    Poke.handle(() =>
       Kyoot.gen(function* () {
-        return yield* resume(`${yield* Ask("a")} ${yield* Other("o")}`);
+        return `${yield* Ask("a")} ${yield* Other("o")}`;
       }),
     ),
     answer("outer"),
-    Other.handle((q, resume) => resume(`${q}@outer`)),
+    Other.handle((q) => `${q}@outer`),
   );
   assert.equal(Kyoot.runSync(program), "a@outer o@outer");
 });
@@ -28,9 +28,9 @@ test("an op from handler code skips every handler between that handler and the o
 test("handler code nested in handler code skips both masked regions", () => {
   const program = Poke().pipe(
     answer("inner"),
-    Poke.handle((_, resume) => Other("o").flatMap(resume)),
+    Poke.handle(() => Other("o")),
     answer("middle"),
-    Other.handle((_, resume) => Ask("a").flatMap(resume)),
+    Other.handle(() => Ask("a")),
     answer("outer"),
   );
   assert.equal(Kyoot.runSync(program), "a@outer");
@@ -41,7 +41,7 @@ test("next from an intercept counts only handlers it can see", () => {
   const tag = (name: string) => Ask.intercept((q, next) => (seen.push(name), next(`${q}>${name}`)));
   const program = Poke().pipe(
     tag("hidden"),
-    Poke.handle((_, resume) => Ask("p").flatMap(resume)),
+    Poke.handle(() => Ask("p")),
     tag("visible"),
     answer("outer"),
   );
@@ -63,10 +63,9 @@ test("resuming after the handler's own nested handlers unwound reaches the origi
     const first = yield* Poke();
     return [first, yield* Ask("after")];
   }).pipe(
-    Poke.handle((_, resume) =>
+    Poke.handle(() =>
       Kyoot.gen(function* () {
-        const scratch = yield* Ask("scratch").pipe(answer("scratch"));
-        return yield* resume(scratch);
+        return yield* Ask("scratch").pipe(answer("scratch"));
       }),
     ),
     answer("outer"),
@@ -112,10 +111,10 @@ test("cancel mid-stack: cleanup sees only the handlers still below it", () => {
 test("a fiber forked from handler code is handled by its own handlers", async () => {
   const program = Poke().pipe(
     answer("masked"),
-    Poke.handle((_, resume) =>
+    Poke.handle(() =>
       Kyoot.gen(function* () {
         const fiber = yield* Async.fork(Ask("fiber").pipe(answer("fiber")));
-        return yield* resume(yield* Async.join(fiber));
+        return yield* Async.join(fiber);
       }),
     ),
     answer("outer"),

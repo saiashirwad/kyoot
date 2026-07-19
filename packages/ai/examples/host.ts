@@ -4,7 +4,6 @@ import * as Fail from "kyoot/fail";
 import { AI, needsApproval, Tool, type Completion } from "@kyoot/ai";
 import { z } from "zod";
 
-// A tool that needs the outside world: it only asks for a forecast.
 const Forecast = effect<{ city: string }, string>()("forecast");
 const forecast = needsApproval(
   Tool("forecast", "Weather for a city", z.object({ city: z.string() }), Forecast),
@@ -15,7 +14,6 @@ const agent = AI.ask("Do I need an umbrella in Pune?", { tools: [forecast] }).pi
   Fail.orThrow,
 );
 
-// The agent does no IO. The host steps it and answers every request itself.
 export const host = (modelReplies: Completion[]) => {
   const requests: [key: string, payload: unknown][] = [];
   let step = Kyoot.step(agent);

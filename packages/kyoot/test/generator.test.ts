@@ -68,7 +68,7 @@ test("generator: finally runs when a custom handler answers without resuming", (
       events.push("finally");
     }
     return "unreachable";
-  }).pipe(Stop.handle((reason) => Kyoot.succeed(`stopped: ${reason}`)));
+  }).pipe(Stop.control((reason) => Kyoot.succeed(`stopped: ${reason}`)));
   assert.equal(Kyoot.runSync(prog), "stopped: now");
   assert.deepEqual(events, ["finally"]);
 });
@@ -171,7 +171,7 @@ test("generator: a finally may perform effects while its frame is cancelled", ()
       events.push("after the effect");
     }
   }).pipe(
-    Cleanup.handle((_, resume) => (events.push("cleanup handled"), resume(undefined))),
+    Cleanup.handle(() => void events.push("cleanup handled")),
     Fail.run,
   );
   assert.deepEqual(Kyoot.runSync(prog), { ok: false, cause: { _tag: "Fail", error: "stop" } });
@@ -240,7 +240,7 @@ test("generator: a drop that ends in an unhandled effect still closes the frame"
     } finally {
       events.push("finally");
     }
-  }).pipe(Stop.handle(() => Missing(undefined)));
+  }).pipe(Stop.control(() => Missing(undefined)));
   assert.throws(
     () => Kyoot.runSync(prog as never),
     (e: unknown) => e instanceof Error && e.message.includes("unhandled effect 'missing'"),
@@ -257,7 +257,7 @@ test("generator: a claimed continuation that never lands closes too", () => {
       events.push("finally");
     }
   }).pipe(
-    Hold.handle((_payload, resume) => {
+    Hold.control((_payload, resume) => {
       const landing = resume(undefined);
       return Missing(undefined).flatMap(() => landing);
     }),
@@ -292,7 +292,7 @@ test("generator: frames queued behind a cleanup program close when the machine s
     } finally {
       events.push("outer");
     }
-  }).pipe(Stop.handle(() => Kyoot.succeed("stopped")));
+  }).pipe(Stop.control(() => Kyoot.succeed("stopped")));
   assert.throws(
     () => Kyoot.runSync(outer as never),
     (e: unknown) => e instanceof Error && e.message.includes("unhandled effect 'missing'"),
@@ -367,7 +367,7 @@ test("generator: a handler that discards the resume token still drops the contin
     return "unreachable";
   }).pipe(
     Resource.run,
-    Hold.handle((_payload, resume) => {
+    Hold.control((_payload, resume) => {
       resume(undefined);
       return Kyoot.succeed("stopped");
     }),
@@ -387,7 +387,7 @@ test("generator: a token saved past a closed continuation cannot restore it", ()
       events.push("finally");
     }
   }).pipe(
-    Hold.handle((_payload, resume) => {
+    Hold.control((_payload, resume) => {
       token = resume(undefined);
       return Missing(undefined);
     }),
@@ -421,8 +421,8 @@ test("generator: a dropped continuation releases its resources when the machine 
     yield* Stop("now");
   }).pipe(Resource.run);
   const prog = held.pipe(
-    Hold.handle(() => answer),
-    Stop.handle(() => Kyoot.succeed(undefined)),
+    Hold.control(() => answer),
+    Stop.control(() => Kyoot.succeed(undefined)),
   );
   assert.throws(
     () => Kyoot.runSync(prog as never),
@@ -450,8 +450,8 @@ test("generator: an abort during cleanup replaces the error a finally raised", (
     }
   }).pipe(
     Resource.run,
-    Stop.handle(() => Kyoot.succeed(undefined)),
-    Cleanup.handle(() => Kyoot.succeed("cleanup aborted")),
+    Stop.control(() => Kyoot.succeed(undefined)),
+    Cleanup.control(() => Kyoot.succeed("cleanup aborted")),
   );
   assert.equal(Kyoot.runSync(prog), "cleanup aborted");
   assert.deepEqual(events, ["inner release", "finally"]);

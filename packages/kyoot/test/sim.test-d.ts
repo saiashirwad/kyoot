@@ -3,7 +3,10 @@ import * as Fail from "../src/effects/fail.ts";
 import * as Var from "../src/effects/var.ts";
 import type { Op, RowsOf } from "../src/index.ts";
 import * as Sim from "../src/sim/index.ts";
-import { Async, Clock, runPromise, type Fiber, type ForkRequest } from "../src/async/index.ts";
+import * as Async from "../src/async/index.ts";
+import * as Clock from "../src/async/clock.ts";
+import * as Fiber from "../src/async/fiber.ts";
+import type { Fiber as FiberRef, ForkRequest } from "../src/async/fiber.ts";
 
 type Expect<T extends true> = T;
 type Equal<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
@@ -19,16 +22,16 @@ const child = Kyoot.gen(function* () {
   return n;
 });
 
-const forked = Async.fork(child);
+const forked = Fiber.fork(child);
 type _forkValue = Expect<
-  Equal<typeof forked extends Kyoot<infer A, any> ? A : never, Fiber<number, Nope>>
+  Equal<typeof forked extends Kyoot<infer A, any> ? A : never, FiberRef<number, Nope>>
 >;
 type _forkRows = Expect<Equal<keyof RowsOf<typeof forked>, "fiber/fork" | "io/db.get">>;
 type _forkOp = Expect<
-  Equal<RowsOf<typeof forked>["fiber/fork"], Op<ForkRequest, Fiber<unknown, unknown>>>
+  Equal<RowsOf<typeof forked>["fiber/fork"], Op<ForkRequest, FiberRef<unknown, unknown>>>
 >;
 
-const joined = forked.flatMap(Async.join);
+const joined = forked.flatMap(Fiber.join);
 type _joinRows = Expect<
   Equal<
     keyof RowsOf<typeof joined>,
@@ -44,9 +47,9 @@ type _sleep = Expect<
 type _now = Expect<Equal<RowsOf<typeof Clock.now>, { "clock/now": Op<void, number> }>>;
 
 const Count = Var.tag<number>()("count");
-const counting = Async.fork(Count.get);
+const counting = Fiber.fork(Count.get);
 type _countRows = Expect<Equal<keyof RowsOf<typeof counting>, "fiber/fork" | "var/count/get">>;
-const counted = Async.fork(Count.get.pipe(Count.run(0)));
+const counted = Fiber.fork(Count.get.pipe(Count.run(0)));
 type _countHandled = Expect<Equal<keyof RowsOf<typeof counted>, "fiber/fork">>;
 // @ts-expect-error var/count/get is still unhandled
 Sim.run(counting, { seed: 1 });
@@ -62,12 +65,12 @@ const _exit: Sim.SimExit<Nope, number> = r.exit;
 Sim.run(joined, { seed: 1 });
 Sim.run(Clock.sleep(1), { seed: 1 });
 
-const forkedDb = Async.fork(Get("k"));
+const forkedDb = Fiber.fork(Get("k"));
 const handled = forkedDb.pipe(answerDb);
 type _handledKeys = Expect<Equal<keyof RowsOf<typeof handled>, "fiber/fork">>;
-runPromise(handled);
+Async.runPromise(handled);
 Sim.run(handled, { seed: 1 });
 
-const handledInChild = Async.fork(Get("k").pipe(answerDb));
+const handledInChild = Fiber.fork(Get("k").pipe(answerDb));
 type _childKeys = Expect<Equal<keyof RowsOf<typeof handledInChild>, "fiber/fork">>;
-runPromise(handledInChild);
+Async.runPromise(handledInChild);

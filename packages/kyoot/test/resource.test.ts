@@ -3,7 +3,9 @@ import { test } from "node:test";
 import { effect, Kyoot } from "../src/index.ts";
 import * as Fail from "../src/effects/fail.ts";
 import * as Resource from "../src/effects/resource.ts";
-import { Async, Clock, runPromise } from "../src/async/index.ts";
+import * as Async from "../src/async/index.ts";
+import * as Clock from "../src/async/clock.ts";
+import * as Fiber from "../src/async/fiber.ts";
 import * as Sim from "../src/sim/index.ts";
 
 test("Resource: release runs on success", () => {
@@ -77,7 +79,7 @@ test("Resource: a finalizer may be a program (runs on success)", async () => {
     yield* slowClose(events, "b");
     return "done";
   });
-  assert.equal(await runPromise(prog.pipe(Resource.run)), "done");
+  assert.equal(await Async.runPromise(prog.pipe(Resource.run)), "done");
   assert.deepEqual(events, ["open a", "open b", "close b", "close a"]);
 });
 
@@ -88,23 +90,23 @@ test("Resource: program finalizers run on defect and the defect wins", async () 
     yield* slowClose(events, "a");
     yield* Async.fromPromise(() => Promise.reject(boom));
   });
-  await assert.rejects(runPromise(prog.pipe(Resource.run)), (e) => e === boom);
+  await assert.rejects(Async.runPromise(prog.pipe(Resource.run)), (e) => e === boom);
   assert.deepEqual(events, ["open a", "close a"]);
 });
 
 test("Resource: program finalizers run to completion on interrupt", async () => {
   const events: string[] = [];
-  const r = await runPromise(
+  const r = await Async.runPromise(
     Kyoot.gen(function* () {
-      const fiber = yield* Async.fork(
+      const fiber = yield* Fiber.fork(
         Kyoot.gen(function* () {
           yield* slowClose(events, "a");
           yield* nap(10_000);
         }).pipe(Resource.run),
       );
       yield* nap(5);
-      yield* Async.interrupt(fiber);
-      return yield* Async.wait(fiber);
+      yield* Fiber.interrupt(fiber);
+      return yield* Fiber.wait(fiber);
     }),
   );
   assert.ok(!r.ok && r.cause._tag === "Interrupted");
@@ -114,7 +116,7 @@ test("Resource: program finalizers run to completion on interrupt", async () => 
 test("a rejected async op is a defect that handlers see", async () => {
   const boom = new Error("boom");
   const events: string[] = [];
-  const r = await runPromise(
+  const r = await Async.runPromise(
     Kyoot.gen(function* () {
       yield* Resource.acquire(
         Kyoot.sync(() => events.push("open")),
@@ -321,7 +323,7 @@ test("a discarded resume token releases a captured resource whose finalizer is a
   }).pipe(
     Resource.run,
     Ask.control((_, resume) => (resume(42), Kyoot.succeed("discarded"))),
-    runPromise,
+    Async.runPromise,
   );
   assert.equal(r, "discarded");
   assert.deepEqual(events, ["open", "close"]);
@@ -363,13 +365,13 @@ test("Resource: open may be async; its effects are in the row and release still 
     events.push(`use ${conn}`);
     return conn;
   });
-  assert.equal(await runPromise(prog.pipe(Resource.run)), "conn");
+  assert.equal(await Async.runPromise(prog.pipe(Resource.run)), "conn");
   assert.deepEqual(events, ["open", "use conn", "close conn"]);
 });
 
 test("Resource: an open that fails with a typed error registers nothing", async () => {
   const events: string[] = [];
-  const r = await runPromise(
+  const r = await Async.runPromise(
     Kyoot.gen(function* () {
       yield* Resource.acquire(
         Kyoot.sync(() => events.push("open a")),
@@ -395,15 +397,15 @@ test("Resource: an open that dies registers nothing", async () => {
       () => events.push("never"),
     );
   }).pipe(Resource.run);
-  await assert.rejects(runPromise(prog), (e) => e === boom);
+  await assert.rejects(Async.runPromise(prog), (e) => e === boom);
   assert.deepEqual(events, ["open a", "close a"]);
 });
 
 test("Resource: interrupting an open releases earlier resources and registers nothing", async () => {
   const events: string[] = [];
-  const r = await runPromise(
+  const r = await Async.runPromise(
     Kyoot.gen(function* () {
-      const fiber = yield* Async.fork(
+      const fiber = yield* Fiber.fork(
         Kyoot.gen(function* () {
           yield* Resource.acquire(
             Kyoot.sync(() => events.push("open a")),
@@ -416,8 +418,8 @@ test("Resource: interrupting an open releases earlier resources and registers no
         }).pipe(Resource.run),
       );
       yield* nap(5);
-      yield* Async.interrupt(fiber);
-      return yield* Async.wait(fiber);
+      yield* Fiber.interrupt(fiber);
+      return yield* Fiber.wait(fiber);
     }),
   );
   assert.ok(!r.ok && r.cause._tag === "Interrupted");
@@ -431,7 +433,7 @@ test("Resource: async opens release in LIFO order", async () => {
       nap(1).map(() => events.push(`open ${name}`)),
       () => nap(1).map(() => events.push(`close ${name}`)),
     );
-  await runPromise(
+  await Async.runPromise(
     Kyoot.gen(function* () {
       yield* res("a");
       yield* res("b");
@@ -465,7 +467,7 @@ test("Resource under Sim.run: a resource opened through an effect is released", 
 test("Resource under Sim.run: interrupting during open registers nothing", () => {
   const seen: string[] = [];
   const program = Kyoot.gen(function* () {
-    const child = yield* Async.fork(
+    const child = yield* Fiber.fork(
       Kyoot.gen(function* () {
         yield* Resource.acquire(
           Note("open a").map(() => "a"),
@@ -478,8 +480,8 @@ test("Resource under Sim.run: interrupting during open registers nothing", () =>
       }).pipe(Resource.run),
     );
     yield* Clock.sleep(1_000);
-    yield* Async.interrupt(child);
-    return yield* Async.wait(child);
+    yield* Fiber.interrupt(child);
+    return yield* Fiber.wait(child);
   }).pipe(Note.handle((s) => void seen.push(s)));
   Sim.run(program, { seed: 2 });
   assert.deepEqual(seen, ["open a", "close a"]);

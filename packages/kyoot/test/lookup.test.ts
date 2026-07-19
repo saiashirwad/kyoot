@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { effect, Kyoot } from "../src/index.ts";
 import * as Fail from "../src/effects/fail.ts";
-import { Async, runPromise } from "../src/async/index.ts";
+import * as Async from "../src/async/index.ts";
+import * as Fiber from "../src/async/fiber.ts";
 
 const Ask = effect<string, string>()("ask");
 const Other = effect<string, string>()("other");
@@ -113,11 +114,11 @@ test("a fiber forked from handler code is handled by its own handlers", async ()
     answer("masked"),
     Poke.handle(() =>
       Kyoot.gen(function* () {
-        const fiber = yield* Async.fork(Ask("fiber").pipe(answer("fiber")));
-        return yield* Async.join(fiber);
+        const fiber = yield* Fiber.fork(Ask("fiber").pipe(answer("fiber")));
+        return yield* Fiber.join(fiber);
       }),
     ),
     answer("outer"),
   );
-  assert.equal(await runPromise(program), "fiber@fiber");
+  assert.equal(await Async.runPromise(program), "fiber@fiber");
 });

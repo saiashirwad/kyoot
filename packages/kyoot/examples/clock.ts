@@ -1,5 +1,6 @@
 import { Kyoot } from "../src/index.ts";
-import { Clock, runPromise } from "../src/async/index.ts";
+import * as Async from "../src/async/index.ts";
+import * as Clock from "../src/async/clock.ts";
 
 const boilEgg = (minute: number) =>
   Kyoot.gen(function* () {
@@ -9,4 +10,4 @@ const boilEgg = (minute: number) =>
   });
 
 console.log(Kyoot.runSync(boilEgg(60_000).pipe(Clock.virtual)));
-console.log(await runPromise(boilEgg(20)));
+console.log(await Async.runPromise(boilEgg(20)));

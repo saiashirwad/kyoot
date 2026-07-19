@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { catchDefect, makeHandler, makeOp, op, succeed } from "../src/core.ts";
+import { makeHandler, makeOp, op, succeed } from "../src/core.ts";
 import { effect, Kyoot, service } from "../src/index.ts";
 import * as Emit from "../src/effects/emit.ts";
 import * as Env from "../src/effects/env.ts";
@@ -10,7 +10,9 @@ import * as Random from "../src/effects/random.ts";
 import * as Resource from "../src/effects/resource.ts";
 import * as Var from "../src/effects/var.ts";
 import type { Op, Row } from "../src/index.ts";
-import { Async, Clock, runPromise } from "../src/async/index.ts";
+import * as Async from "../src/async/index.ts";
+import * as Clock from "../src/async/clock.ts";
+import * as Fiber from "../src/async/fiber.ts";
 
 const Count = Var.tag<number>()("Count");
 
@@ -277,7 +279,7 @@ test("a throw inside onOp is a defect raised where the handler is installed", ()
   const handled = makeHandler("myfx", body as never, () => {
     throw boom;
   });
-  const k = catchDefect(handled, (d) => succeed(d === boom ? "caught" : "wrong"));
+  const k = handled.pipe(Kyoot.catchDefect((d) => (d === boom ? "caught" : "wrong")));
   assert.equal(Kyoot.runSync(k as never), "caught");
   assert.deepEqual(events, ["finally"]);
 });
@@ -362,7 +364,7 @@ test("Clock, Log, and Random intercept: scale time, redact, fix the dice", () =>
 test("Clock.intercept caps real sleeps under runPromise", async () => {
   const capped = Clock.intercept({ sleep: (ms, next) => next(Math.min(ms, 1)) });
   const start = Date.now();
-  await runPromise(Clock.sleep(10_000).pipe(capped));
+  await Async.runPromise(Clock.sleep(10_000).pipe(capped));
   assert.ok(Date.now() - start < 1000);
 });
 
@@ -437,10 +439,10 @@ test("Async intercept sees promise ops; fork and join are effects of their own",
   let ops = 0;
   const count = Async.intercept((op, next) => (ops++, next(op)));
   const program = Kyoot.gen(function* () {
-    const fiber = yield* Async.fork(Kyoot.succeed(1));
-    return (yield* Async.join(fiber)) + (yield* Async.fromPromise(() => Promise.resolve(1)));
+    const fiber = yield* Fiber.fork(Kyoot.succeed(1));
+    return (yield* Fiber.join(fiber)) + (yield* Async.fromPromise(() => Promise.resolve(1)));
   });
-  assert.equal(await runPromise(program.pipe(count)), 2);
+  assert.equal(await Async.runPromise(program.pipe(count)), 2);
   assert.equal(ops, 1);
 });
 
@@ -478,7 +480,7 @@ test("service handles a group of effects over shared state", () => {
   const program = Kyoot.gen(function* () {
     yield* Store.put(2);
     yield* Store.put(3);
-    return yield* Store.get(undefined);
+    return yield* Store.get();
   });
   assert.equal(
     Kyoot.runSync(
@@ -530,4 +532,35 @@ test("generator callbacks work uniformly in handle, intercept, control, catchAll
     logs.map((l) => l.message),
     ["before:db", "handle:db!", "after:bad", "caught:boom", "close:db"],
   );
+});
+
+test("Kyoot.perRun and Kyoot.defer isolate state per run across handle and intercept", () => {
+  const Ping = effect<void, number>()("ping");
+  const counter = Kyoot.perRun(() => {
+    let n = 0;
+    return Ping.handle(() => ++n);
+  });
+  const prog = Kyoot.gen(function* () {
+    return [yield* Ping(), yield* Ping()];
+  }).pipe(counter);
+  assert.deepEqual(Kyoot.runSync(prog), [1, 2]);
+  assert.deepEqual(Kyoot.runSync(prog), [1, 2]);
+
+  const deferred = Kyoot.defer(() => {
+    let n = 0;
+    return Ping().pipe(Ping.handle(() => ++n));
+  });
+  assert.equal(Kyoot.runSync(deferred), 1);
+  assert.equal(Kyoot.runSync(deferred), 1);
+});
+
+test("void-answering effects provide collect and discard directly", () => {
+  const Audit = effect<string, void>()("audit");
+  const prog = Kyoot.gen(function* () {
+    yield* Audit("a");
+    yield* Audit("b");
+    return 42;
+  });
+  assert.deepEqual(Kyoot.runSync(prog.pipe(Audit.collect)), [42, ["a", "b"]]);
+  assert.equal(Kyoot.runSync(prog.pipe(Audit.discard)), 42);
 });

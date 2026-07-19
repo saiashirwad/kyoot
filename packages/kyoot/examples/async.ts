@@ -1,6 +1,7 @@
 import { Kyoot } from "../src/index.ts";
 import * as Fail from "../src/effects/fail.ts";
-import { Async, runPromise } from "../src/async/index.ts";
+import * as Async from "../src/async/index.ts";
+import * as Fiber from "../src/async/fiber.ts";
 
 class NotFound {
   readonly _tag = "NotFound";
@@ -22,10 +23,10 @@ const pokemon = (name: string) =>
   });
 
 const main = Kyoot.gen(function* () {
-  const winner = yield* Async.race(pokemon("pikachu"), pokemon("slowpoke"));
-  const starters = yield* Async.all(["bulbasaur", "charmander", "squirtle"].map(pokemon));
-  const ditto = yield* Async.timeout(5000, pokemon("ditto")).pipe(Fail.run);
+  const winner = yield* Fiber.race(pokemon("pikachu"), pokemon("slowpoke"));
+  const starters = yield* Fiber.all(["bulbasaur", "charmander", "squirtle"].map(pokemon));
+  const ditto = yield* Fiber.timeout(5000, pokemon("ditto")).pipe(Fail.run);
   return { winner, starters, ditto };
 }).pipe(Fail.run);
 
-console.log(await runPromise(main));
+console.log(await Async.runPromise(main));

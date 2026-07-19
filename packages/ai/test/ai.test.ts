@@ -39,12 +39,12 @@ const say = (text: string, usage?: Completion["usage"]): Completion => ({
 });
 
 const scripted = (script: readonly Completion[], seen: Request[] = []) =>
-  Model.handleWith(() => {
+  Kyoot.perRun(() => {
     let i = 0;
-    return (req) => {
+    return Model.handle((req) => {
       seen.push(req);
       return script[Math.min(i++, script.length - 1)]!;
-    };
+    });
   });
 
 test("ask: runs tool calls as effects and feeds results back", () => {
@@ -149,12 +149,13 @@ test("events: text from the provider, calls and results from the loop", () => {
   const events: Events.Event[] = [];
   Kyoot.runSync(
     AI.ask("2+2?", { tools: [calc] }).pipe(
-      Model.handleWith(() => {
+      Kyoot.perRun(() => {
         let i = 0;
-        return () =>
+        return Model.handle(() =>
           Events.emit({ type: "text", text: "hm" }).map(() =>
             i++ === 0 ? call("calc", { expression: "2+2" }) : say("4"),
-          );
+          ),
+        );
       }),
       evaluate,
       Events.handle((e) => {

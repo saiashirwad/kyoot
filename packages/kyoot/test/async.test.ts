@@ -8,7 +8,9 @@ import * as Log from "../src/effects/log.ts";
 import * as Random from "../src/effects/random.ts";
 import * as Resource from "../src/effects/resource.ts";
 import * as Var from "../src/effects/var.ts";
-import { Async, Clock, InterruptedError, runPromise } from "../src/async/index.ts";
+import * as Async from "../src/async/index.ts";
+import * as Clock from "../src/async/clock.ts";
+import * as Fiber from "../src/async/fiber.ts";
 const nap = (ms: number) => Clock.sleep(ms);
 
 const deferred = <A>() => {
@@ -22,18 +24,18 @@ const deferred = <A>() => {
 };
 
 test("fromPromise resolves through runPromise", async () => {
-  const r = await runPromise(Async.fromPromise(() => Promise.resolve(42)));
+  const r = await Async.runPromise(Async.fromPromise(() => Promise.resolve(42)));
   assert.equal(r, 42);
 });
 
 test("fromPromise exposes an AbortSignal from day one", async () => {
-  const r = await runPromise(Async.fromPromise((signal) => Promise.resolve(signal.aborted)));
+  const r = await Async.runPromise(Async.fromPromise((signal) => Promise.resolve(signal.aborted)));
   assert.equal(r, false);
 });
 
 test("fromPromise sends a synchronous throw to Fail.run as a defect", async () => {
   const boom = new Error("boom");
-  const r = await runPromise(
+  const r = await Async.runPromise(
     Async.fromPromise(() => {
       throw boom;
     }).pipe(Fail.run),
@@ -43,27 +45,27 @@ test("fromPromise sends a synchronous throw to Fail.run as a defect", async () =
 
 test("fork/join: a fiber is an independent interpreter loop", async () => {
   const prog = Kyoot.gen(function* () {
-    const fiber = yield* Async.fork(
+    const fiber = yield* Fiber.fork(
       Kyoot.gen(function* () {
         yield* nap(10);
         return "fiber done";
       }),
     );
-    return yield* Async.join(fiber);
+    return yield* Fiber.join(fiber);
   });
-  assert.equal(await runPromise(prog), "fiber done");
+  assert.equal(await Async.runPromise(prog), "fiber done");
 });
 
 test("concurrent fibers may yield the same node", async () => {
   const gate = deferred<number>();
   const shared = Async.fromPromise(() => gate.promise);
   const program = Kyoot.gen(function* () {
-    const left = yield* Async.fork(
+    const left = yield* Fiber.fork(
       Kyoot.gen(function* () {
         return `left:${yield* shared}`;
       }),
     );
-    const right = yield* Async.fork(
+    const right = yield* Fiber.fork(
       Kyoot.gen(function* () {
         return `right:${yield* shared}`;
       }),
@@ -72,23 +74,23 @@ test("concurrent fibers may yield the same node", async () => {
       gate.resolve(7);
       return Promise.resolve();
     });
-    return [yield* Async.join(left), yield* Async.join(right)];
+    return [yield* Fiber.join(left), yield* Fiber.join(right)];
   });
 
-  assert.deepEqual(await runPromise(program), ["left:7", "right:7"]);
+  assert.deepEqual(await Async.runPromise(program), ["left:7", "right:7"]);
 });
 
 test("fiber.await returns a Result instead of throwing", async () => {
   const boom = new Error("boom");
   const prog = Kyoot.gen(function* () {
-    const fiber = yield* Async.fork(
+    const fiber = yield* Fiber.fork(
       nap(1).map(() => {
         throw boom;
       }),
     );
-    return yield* Async.wait(fiber);
+    return yield* Fiber.wait(fiber);
   });
-  const r = await runPromise(prog);
+  const r = await Async.runPromise(prog);
   assert.equal(r.ok, false);
   assert.equal(!r.ok && r.cause._tag === "Defect" && r.cause.defect, boom);
 });
@@ -96,18 +98,18 @@ test("fiber.await returns a Result instead of throwing", async () => {
 test("race: first to complete wins", async () => {
   const slow = nap(50).map(() => "slow");
   const fast = nap(5).map(() => "fast");
-  assert.equal(await runPromise(Async.race(slow, fast)), "fast");
+  assert.equal(await Async.runPromise(Fiber.race(slow, fast)), "fast");
 });
 
 test("timeout: a slow computation fails with a typed Timeout", async () => {
-  const r = await runPromise(Async.timeout(5, nap(50)).pipe(Fail.run));
+  const r = await Async.runPromise(Fiber.timeout(5, nap(50)).pipe(Fail.run));
   assert.equal(r.ok, false);
-  assert.ok(!r.ok && r.cause._tag === "Fail" && r.cause.error instanceof Async.Timeout);
+  assert.ok(!r.ok && r.cause._tag === "Fail" && r.cause.error instanceof Fiber.Timeout);
 });
 
 test("timeout: a fast computation wins", async () => {
-  const r = await runPromise(
-    Async.timeout(
+  const r = await Async.runPromise(
+    Fiber.timeout(
       50,
       nap(5).map(() => "quick"),
     ).pipe(Fail.orThrow),
@@ -117,13 +119,13 @@ test("timeout: a fast computation wins", async () => {
 
 test("timeout inside a gen resumes the surrounding computation", async () => {
   const prog = Kyoot.gen(function* () {
-    const r = yield* Async.timeout(
+    const r = yield* Fiber.timeout(
       50,
       nap(5).map(() => "quick"),
     ).pipe(Fail.run);
     return r.ok ? `${r.value} again` : "failed";
   });
-  assert.equal(await runPromise(prog), "quick again");
+  assert.equal(await Async.runPromise(prog), "quick again");
 });
 
 test("runPromise surfaces defects as rejections", async () => {
@@ -132,13 +134,13 @@ test("runPromise surfaces defects as rejections", async () => {
     yield* nap(1);
     throw boom;
   });
-  await assert.rejects(runPromise(k), (e) => e === boom);
+  await assert.rejects(Async.runPromise(k), (e) => e === boom);
 });
 
 test("runPromise on an unhandled non-async effect rejects loudly", async () => {
   const k = Fail.fail("still pending");
   await assert.rejects(
-    runPromise(k as never),
+    Async.runPromise(k as never),
     (e: unknown) => e instanceof Error && e.message.includes("unhandled effect 'fail'"),
   );
 });
@@ -153,17 +155,17 @@ test("runSync rejects an async op at runtime", () => {
 test("interrupt: finalizers run and await reports Interrupted", async () => {
   const events: string[] = [];
   const prog = Kyoot.gen(function* () {
-    const fiber = yield* Async.fork(
+    const fiber = yield* Fiber.fork(
       Kyoot.gen(function* () {
         yield* Resource.acquire(Kyoot.succeed("conn"), () => events.push("release"));
         yield* nap(10_000);
         return "unreachable";
       }).pipe(Resource.run),
     );
-    yield* Async.interrupt(fiber);
-    return yield* Async.wait(fiber);
+    yield* Fiber.interrupt(fiber);
+    return yield* Fiber.wait(fiber);
   });
-  const r = await runPromise(prog);
+  const r = await Async.runPromise(prog);
   assert.equal(r.ok, false);
   assert.ok(!r.ok && r.cause._tag === "Interrupted");
   assert.deepEqual(events, ["release"]);
@@ -171,9 +173,9 @@ test("interrupt: finalizers run and await reports Interrupted", async () => {
 
 test("structured concurrency: a completed parent interrupts its children", async () => {
   const events: string[] = [];
-  await runPromise(
+  await Async.runPromise(
     Kyoot.gen(function* () {
-      yield* Async.fork(
+      yield* Fiber.fork(
         Kyoot.gen(function* () {
           yield* Resource.acquire(Kyoot.succeed("conn"), () => events.push("release"));
           yield* nap(10_000);
@@ -208,12 +210,12 @@ for (const timing of ["before", "after"] as const) {
         });
       }).pipe(Resource.run);
 
-      const result = await runPromise(
+      const result = await Async.runPromise(
         Kyoot.gen(function* () {
-          const fiber = yield* Async.fork(child);
+          const fiber = yield* Fiber.fork(child);
           yield* Async.fromPromise(() => originalStarted.promise);
 
-          yield* Async.fork(Async.interrupt(fiber));
+          yield* Fiber.fork(Fiber.interrupt(fiber));
           yield* Async.fromPromise(() => cleanupStarted.promise);
 
           if (timing === "before") {
@@ -223,7 +225,7 @@ for (const timing of ["before", "after"] as const) {
           }
 
           cleanup.resolve(undefined);
-          const exit = yield* Async.wait(fiber);
+          const exit = yield* Fiber.wait(fiber);
 
           if (timing === "after") {
             if (completion === "resolve") original.resolve("stale");
@@ -243,33 +245,35 @@ for (const timing of ["before", "after"] as const) {
 test("all: results come back in input order, not completion order", async () => {
   const slow = nap(20).map(() => "slow");
   const fast = nap(5).map(() => "fast");
-  assert.deepEqual(await runPromise(Async.all([slow, fast])), ["slow", "fast"]);
+  assert.deepEqual(await Async.runPromise(Fiber.all([slow, fast])), ["slow", "fast"]);
 });
 
 test("all: branches run concurrently", async () => {
-  const clock = Clock.manual();
+  const gateA = deferred<void>();
+  const gateB = deferred<void>();
   const events: string[] = [];
-  const branch = (tag: string, ms: number) =>
+  const branch = (tag: string, gate: Promise<void>) =>
     Kyoot.gen(function* () {
       events.push(`start ${tag}`);
-      yield* Clock.sleep(ms);
+      yield* Async.fromPromise(() => gate);
       events.push(`end ${tag}`);
     });
-  const p = runPromise(Async.all([branch("a", 20), branch("b", 10)]).pipe(clock.handler));
-  await clock.advance(10);
-  assert.deepEqual(events, ["start a", "start b", "end b"]);
-  await clock.advance(10);
+  const p = Async.runPromise(Fiber.all([branch("a", gateA.promise), branch("b", gateB.promise)]));
+  await Promise.resolve();
+  gateB.resolve();
+  await Promise.resolve();
+  gateA.resolve();
   await p;
   assert.deepEqual(events, ["start a", "start b", "end b", "end a"]);
 });
 
 test("all: empty array resolves immediately", async () => {
-  assert.deepEqual(await runPromise(Async.all([])), []);
+  assert.deepEqual(await Async.runPromise(Fiber.all([])), []);
 });
 
 test("all: NaN concurrency runs every branch", async () => {
   const ks = [1, 2, 3].map((n) => Async.fromPromise(() => Promise.resolve(n)));
-  assert.deepEqual(await runPromise(Async.all(ks, { concurrency: NaN })), [1, 2, 3]);
+  assert.deepEqual(await Async.runPromise(Fiber.all(ks, { concurrency: NaN })), [1, 2, 3]);
 });
 
 test("all: first failure interrupts the rest and runs their finalizers", async () => {
@@ -283,7 +287,7 @@ test("all: first failure interrupts the rest and runs their finalizers", async (
   const failing = nap(5).map(() => {
     throw boom;
   });
-  await assert.rejects(runPromise(Async.all([slow, failing])), (e) => e === boom);
+  await assert.rejects(Async.runPromise(Fiber.all([slow, failing])), (e) => e === boom);
   assert.deepEqual(events, ["release"]);
 });
 
@@ -295,12 +299,12 @@ test("all: interrupting the parent interrupts every branch", async () => {
       yield* nap(10_000);
     }).pipe(Resource.run);
   const prog = Kyoot.gen(function* () {
-    const fiber = yield* Async.fork(Async.all([branch("a"), branch("b")]));
+    const fiber = yield* Fiber.fork(Fiber.all([branch("a"), branch("b")]));
     yield* nap(10);
-    yield* Async.interrupt(fiber);
-    return yield* Async.wait(fiber);
+    yield* Fiber.interrupt(fiber);
+    return yield* Fiber.wait(fiber);
   });
-  const r = await runPromise(prog);
+  const r = await Async.runPromise(prog);
   assert.equal(r.ok, false);
   assert.ok(!r.ok && r.cause._tag === "Interrupted");
   assert.deepEqual(events.sort(), ["release a", "release b"]);
@@ -314,7 +318,7 @@ test("race interrupts the loser and runs its finalizers", async () => {
     return "slow";
   }).pipe(Resource.run);
   const fast = nap(5).map(() => "fast");
-  const r = await runPromise(Async.race(slow, fast));
+  const r = await Async.runPromise(Fiber.race(slow, fast));
   assert.equal(r, "fast");
   assert.deepEqual(events, ["release slow"]);
 });
@@ -326,7 +330,7 @@ test("timeout interrupts the branch and runs its finalizers", async () => {
     yield* nap(10_000);
     return "unreachable";
   }).pipe(Resource.run);
-  const r = await runPromise(Async.timeout(5, slow).pipe(Fail.run));
+  const r = await Async.runPromise(Fiber.timeout(5, slow).pipe(Fail.run));
   assert.equal(r.ok, false);
   assert.deepEqual(events, ["release"]);
 });
@@ -334,7 +338,7 @@ test("timeout interrupts the branch and runs its finalizers", async () => {
 test("fromPromise's signal fires on interruption", async () => {
   let sawAbort = false;
   const prog = Kyoot.gen(function* () {
-    const fiber = yield* Async.fork(
+    const fiber = yield* Fiber.fork(
       Async.fromPromise(
         (signal) =>
           new Promise(() => {
@@ -344,34 +348,34 @@ test("fromPromise's signal fires on interruption", async () => {
           }),
       ),
     );
-    yield* Async.interrupt(fiber);
-    yield* Async.wait(fiber);
+    yield* Fiber.interrupt(fiber);
+    yield* Fiber.wait(fiber);
     return sawAbort;
   });
-  assert.equal(await runPromise(prog), true);
+  assert.equal(await Async.runPromise(prog), true);
 });
 
 test("joining an interrupted fiber interrupts the joiner", async () => {
   const prog = Kyoot.gen(function* () {
-    const fiber = yield* Async.fork(nap(10_000));
-    yield* Async.interrupt(fiber);
-    return yield* Async.join(fiber);
+    const fiber = yield* Fiber.fork(nap(10_000));
+    yield* Fiber.interrupt(fiber);
+    return yield* Fiber.join(fiber);
   });
-  await assert.rejects(runPromise(prog), (e) => e instanceof InterruptedError);
+  await assert.rejects(Async.runPromise(prog), (e) => e instanceof Async.InterruptedError);
 });
 
 test("joining an interrupted fiber is an interruption, not a defect a handler catches", async () => {
   const events: string[] = [];
   const prog = Kyoot.gen(function* () {
-    const fiber = yield* Async.fork(nap(10_000));
-    yield* Async.interrupt(fiber);
+    const fiber = yield* Fiber.fork(nap(10_000));
+    yield* Fiber.interrupt(fiber);
     try {
-      return yield* Async.join(fiber);
+      return yield* Fiber.join(fiber);
     } finally {
       events.push("finally");
     }
   }).pipe(Fail.run);
-  await assert.rejects(runPromise(prog), (e) => e instanceof InterruptedError);
+  await assert.rejects(Async.runPromise(prog), (e) => e instanceof Async.InterruptedError);
   assert.deepEqual(events, ["finally"]);
 });
 
@@ -384,7 +388,7 @@ test("runPromise on an unhandled effect runs the program's cleanup before it rej
     yield* Fail.fail("still pending");
   }).pipe(Resource.run);
   await assert.rejects(
-    runPromise(prog as never),
+    Async.runPromise(prog as never),
     (e: unknown) => e instanceof Error && e.message.includes("unhandled effect 'fail'"),
   );
   assert.deepEqual(events, ["release"]);
@@ -401,7 +405,7 @@ test("all: concurrency limit bounds in-flight fibers and keeps order", async () 
       inflight--;
       return n;
     });
-  const r = await runPromise(Async.all([1, 2, 3, 4, 5].map(task), { concurrency: 2 }));
+  const r = await Async.runPromise(Fiber.all([1, 2, 3, 4, 5].map(task), { concurrency: 2 }));
   assert.deepEqual(r, [1, 2, 3, 4, 5]);
   assert.equal(peak, 2);
 });
@@ -416,7 +420,9 @@ test("all: a failure stops scheduling the rest", async () => {
       if (fail) throw boom;
     });
   await assert.rejects(
-    runPromise(Async.all([task(true), task(false), task(false), task(false)], { concurrency: 1 })),
+    Async.runPromise(
+      Fiber.all([task(true), task(false), task(false), task(false)], { concurrency: 1 }),
+    ),
     (e) => e === boom,
   );
   assert.equal(started, 1);
@@ -425,22 +431,22 @@ test("all: a failure stops scheduling the rest", async () => {
 test("fork: a fiber installs the Env it needs", async () => {
   const Name = Env.tag<string>()("name");
   const prog = Kyoot.gen(function* () {
-    const fiber = yield* Async.fork(Name.map((n) => `hi ${n}`).pipe(Name.provide("kyoot")));
-    return yield* Async.join(fiber);
+    const fiber = yield* Fiber.fork(Name.map((n) => `hi ${n}`).pipe(Name.provide("kyoot")));
+    return yield* Fiber.join(fiber);
   });
-  assert.equal(await runPromise(prog), "hi kyoot");
+  assert.equal(await Async.runPromise(prog), "hi kyoot");
 });
 
 test("fork: a fiber collects its own Log entries", async () => {
   const prog = Kyoot.gen(function* () {
-    const fiber = yield* Async.fork(
+    const fiber = yield* Fiber.fork(
       Log.info("child")
         .map(() => 1)
         .pipe(Log.collect),
     );
-    return yield* Async.join(fiber);
+    return yield* Fiber.join(fiber);
   });
-  const [n, entries] = await runPromise(prog);
+  const [n, entries] = await Async.runPromise(prog);
   assert.equal(n, 1);
   assert.deepEqual(
     entries.map((e) => e.message),
@@ -449,8 +455,8 @@ test("fork: a fiber collects its own Log entries", async () => {
 });
 
 test("all: each fiber collects what it emits", async () => {
-  const r = await runPromise(
-    Async.all([Emit.value(1).pipe(Emit.collect), Emit.value(2).pipe(Emit.collect)]),
+  const r = await Async.runPromise(
+    Fiber.all([Emit.value(1).pipe(Emit.collect), Emit.value(2).pipe(Emit.collect)]),
   );
   assert.deepEqual(
     r.map(([, emitted]) => emitted),
@@ -467,12 +473,12 @@ test("fork: a fiber's Var and Random.seeded are its own", async () => {
   }).pipe(Count.run(100), Random.seeded(42));
   const prog = Kyoot.gen(function* () {
     yield* Count.update((n) => n + 1);
-    const fiber = yield* Async.fork(child);
-    const [childDraw, childCount] = yield* Async.join(fiber);
+    const fiber = yield* Fiber.fork(child);
+    const [childDraw, childCount] = yield* Fiber.join(fiber);
     return { childDraw, childCount, parentDraw: yield* draw };
   }).pipe(Count.run(0), Random.seeded(42));
   const solo = Kyoot.runSync(draw.pipe(Random.seeded(42)));
-  const [r, parentCount] = await runPromise(prog);
+  const [r, parentCount] = await Async.runPromise(prog);
   assert.deepEqual(r, { childDraw: solo, childCount: 110, parentDraw: solo });
   assert.equal(parentCount, 1);
 });
@@ -482,31 +488,31 @@ test("fork: a typed failure in the fiber crosses join as a fail op", async () =>
     readonly _tag = "Boom";
   }
   const prog = Kyoot.gen(function* () {
-    const fiber = yield* Async.fork(
+    const fiber = yield* Fiber.fork(
       Kyoot.gen(function* () {
         yield* nap(1);
         return yield* Fail.fail(new Boom());
       }),
     );
-    return yield* Async.join(fiber);
+    return yield* Fiber.join(fiber);
   }).pipe(Fail.run);
-  const r = await runPromise(prog);
+  const r = await Async.runPromise(prog);
   assert.equal(r.ok, false);
   assert.ok(!r.ok && r.cause._tag === "Fail" && r.cause.error instanceof Boom);
 });
 
 test("fork: fiber.await reports a typed failure as a Fail cause", async () => {
   const prog = Kyoot.gen(function* () {
-    const fiber = yield* Async.fork(Fail.fail("nope" as const));
-    return yield* Async.wait(fiber);
+    const fiber = yield* Fiber.fork(Fail.fail("nope" as const));
+    return yield* Fiber.wait(fiber);
   });
-  const r = await runPromise(prog);
+  const r = await Async.runPromise(prog);
   assert.ok(!r.ok && r.cause._tag === "Fail" && r.cause.error === "nope");
 });
 
 test("race: a failing branch that finishes first fails the race, typed", async () => {
-  const r = await runPromise(
-    Async.race(
+  const r = await Async.runPromise(
+    Fiber.race(
       nap(50).map(() => "slow"),
       nap(1).flatMap(() => Fail.fail("fast failure" as const)),
     ).pipe(Fail.run),
@@ -522,7 +528,7 @@ test("all: a typed failure in one branch fails the whole, and the rest are inter
     return 1;
   }).pipe(Resource.run);
   const failing = nap(1).flatMap(() => Fail.fail("bad" as const));
-  const r = await runPromise(Async.all([slow, failing]).pipe(Fail.run));
+  const r = await Async.runPromise(Fiber.all([slow, failing]).pipe(Fail.run));
   assert.ok(!r.ok && r.cause._tag === "Fail" && r.cause.error === "bad");
   assert.deepEqual(events, ["release"]);
 });
@@ -531,38 +537,38 @@ test("fork: Resource.run inside the fiber gives it a scope of its own", async ()
   const events: string[] = [];
   const prog = Kyoot.gen(function* () {
     yield* Resource.acquire(Kyoot.succeed("parent"), () => events.push("release parent"));
-    const fiber = yield* Async.fork(
+    const fiber = yield* Fiber.fork(
       Kyoot.gen(function* () {
         yield* Resource.acquire(Kyoot.succeed("child"), () => events.push("release child"));
         yield* nap(1);
       }).pipe(Resource.run),
     );
-    yield* Async.join(fiber);
+    yield* Fiber.join(fiber);
     events.push("joined");
   }).pipe(Resource.run);
-  await runPromise(prog);
+  await Async.runPromise(prog);
   assert.deepEqual(events, ["release child", "joined", "release parent"]);
 });
 
 test("fork: Clock.virtual inside the fiber makes its sleeps instant", async () => {
   const prog = Kyoot.gen(function* () {
-    const fiber = yield* Async.fork(
+    const fiber = yield* Fiber.fork(
       Clock.sleep(10_000)
         .map(() => "woke")
         .pipe(Clock.virtual),
     );
-    return yield* Async.join(fiber);
+    return yield* Fiber.join(fiber);
   });
-  assert.deepEqual(await runPromise(prog), ["woke", 10_000]);
+  assert.deepEqual(await Async.runPromise(prog), ["woke", 10_000]);
 });
 
 test("fork: an effect nobody handles in the fiber is a defect, loudly", async () => {
   const Ask = effect<string, number>()("ask");
   const prog = Kyoot.gen(function* () {
-    const fiber = yield* Async.fork(Ask("n?") as Kyoot<number>);
-    return yield* Async.wait(fiber);
+    const fiber = yield* Fiber.fork(Ask("n?") as Kyoot<number>);
+    return yield* Fiber.wait(fiber);
   });
-  const r = await runPromise(prog);
+  const r = await Async.runPromise(prog);
   assert.ok(typeof r === "object" && !r.ok && r.cause._tag === "Defect");
   assert.match(String((r.cause as { defect: Error }).defect.message), /unhandled effect 'ask'/);
 });
@@ -570,15 +576,15 @@ test("fork: an effect nobody handles in the fiber is a defect, loudly", async ()
 test("fork: a typed failure still ends the fiber's own scope", async () => {
   const events: string[] = [];
   const prog = Kyoot.gen(function* () {
-    const fiber = yield* Async.fork(
+    const fiber = yield* Fiber.fork(
       Kyoot.gen(function* () {
         yield* Resource.acquire(Kyoot.succeed("conn"), () => events.push("release"));
         return yield* Fail.fail("bad" as const);
       }).pipe(Resource.run),
     );
-    return yield* Async.wait(fiber);
+    return yield* Fiber.wait(fiber);
   });
-  const r = await runPromise(prog);
+  const r = await Async.runPromise(prog);
   assert.ok(!r.ok && r.cause._tag === "Fail" && r.cause.error === "bad");
   assert.deepEqual(events, ["release"]);
 });
@@ -586,7 +592,7 @@ test("fork: a typed failure still ends the fiber's own scope", async () => {
 test("all: a user effect is handled inside each branch", async () => {
   const Ask = effect<string, number>()("ask");
   const ask = (q: string) => Ask(q).pipe(Ask.handle((q) => q.length));
-  assert.deepEqual(await runPromise(Async.all([ask("a"), ask("bb")])), [1, 2]);
+  assert.deepEqual(await Async.runPromise(Fiber.all([ask("a"), ask("bb")])), [1, 2]);
 });
 
 const hotLoop = (n: number) =>
@@ -599,23 +605,23 @@ const hotLoop = (n: number) =>
 test("scheduler: a hot loop in one fiber does not starve a sleeper", async () => {
   const events: string[] = [];
   const prog = Kyoot.gen(function* () {
-    const fiber = yield* Async.fork(hotLoop(300_000).map(() => void events.push("hot done")));
+    const fiber = yield* Fiber.fork(hotLoop(300_000).map(() => void events.push("hot done")));
     yield* nap(1);
     events.push("slept");
-    yield* Async.join(fiber);
+    yield* Fiber.join(fiber);
   });
-  await runPromise(prog);
+  await Async.runPromise(prog);
   assert.deepEqual(events, ["slept", "hot done"]);
 });
 
 test("scheduler: a hot loop can be interrupted", async () => {
   const prog = Kyoot.gen(function* () {
-    const fiber = yield* Async.fork(hotLoop(Infinity));
+    const fiber = yield* Fiber.fork(hotLoop(Infinity));
     yield* nap(1);
-    yield* Async.interrupt(fiber);
-    return yield* Async.wait(fiber);
+    yield* Fiber.interrupt(fiber);
+    return yield* Fiber.wait(fiber);
   });
-  const r = await runPromise(prog);
+  const r = await Async.runPromise(prog);
   assert.ok(!r.ok && r.cause._tag === "Interrupted");
 });
 
@@ -628,25 +634,27 @@ test("scheduler: yields keep handler state and continuations", async () => {
     for (let i = 0; i < 20_000; i++) yield* Log.info(String(i));
     return "done";
   }).pipe(Log.collect);
-  const [a, entries] = await runPromise(prog);
+  const [a, entries] = await Async.runPromise(prog);
   assert.equal(a, "done");
   assert.equal(entries.length, 20_000);
   assert.equal(entries[19_999]!.message, "19999");
 });
 
-test("Async.next closes the iterator when the wait is interrupted", async () => {
+test("fromAsyncIterable closes the iterator when the wait is interrupted", async () => {
   let closed = false;
-  const it: AsyncIterator<number> = {
-    next: () => new Promise(() => {}),
-    return: async () => ((closed = true), { done: true, value: undefined }),
+  const it: AsyncIterable<number> = {
+    [Symbol.asyncIterator]: () => ({
+      next: () => new Promise(() => {}),
+      return: async () => ((closed = true), { done: true, value: undefined }),
+    }),
   };
   const prog = Kyoot.gen(function* () {
-    const fiber = yield* Async.fork(Async.next(it));
+    const fiber = yield* Fiber.fork(Async.fromAsyncIterable(it).pipe(Emit.discard));
     yield* nap(1);
-    yield* Async.interrupt(fiber);
-    return yield* Async.wait(fiber);
+    yield* Fiber.interrupt(fiber);
+    return yield* Fiber.wait(fiber);
   });
-  const r = await runPromise(prog);
+  const r = await Async.runPromise(prog);
   assert.ok(!r.ok && r.cause._tag === "Interrupted");
   assert.equal(closed, true);
 });

@@ -2,7 +2,9 @@ import { effect, Kyoot } from "../src/index.ts";
 import * as Emit from "../src/effects/emit.ts";
 import * as Fail from "../src/effects/fail.ts";
 import * as Log from "../src/effects/log.ts";
-import { Async, Clock, runPromise } from "../src/async/index.ts";
+import * as Async from "../src/async/index.ts";
+import * as Clock from "../src/async/clock.ts";
+import * as Fiber from "../src/async/fiber.ts";
 
 interface Prompt {
   readonly messages: readonly string[];
@@ -25,7 +27,7 @@ const agent = (question: string) =>
   });
 
 const flakyModel = (failures: number) =>
-  Model.handleWith(() => {
+  Kyoot.perRun(() => {
     let calls = 0;
     const complete = ({ messages }: Prompt) =>
       Kyoot.gen(function* () {
@@ -41,7 +43,9 @@ const flakyModel = (failures: number) =>
         return reply;
       });
 
-    return (prompt) => complete(prompt).pipe(Async.retry({ times: 3, delay: (n) => 50 * 2 ** n }));
+    return Model.handle((prompt) =>
+      complete(prompt).pipe(Fail.retry({ times: 3, delay: (n) => 50 * 2 ** n })),
+    );
   });
 
 const localSearch = Search.handle(({ query }) => [`${query} → doc 1`, `${query} → doc 2`]);
@@ -54,5 +58,5 @@ const program = agent("why is the sky blue?").pipe(
   Fail.run,
 );
 
-const answer = await Async.timeout(5_000, program).pipe(Fail.orThrow, runPromise);
+const answer = await Fiber.timeout(5_000, program).pipe(Fail.orThrow, Async.runPromise);
 console.log("\n", answer);

@@ -3,7 +3,8 @@ import { test } from "node:test";
 import { effect, Kyoot } from "../src/index.ts";
 import * as Fail from "../src/effects/fail.ts";
 import * as Resource from "../src/effects/resource.ts";
-import { Async, runPromise } from "../src/async/index.ts";
+import * as Async from "../src/async/index.ts";
+import * as Fiber from "../src/async/fiber.ts";
 
 const Stop = effect<string, never>()("stop");
 const Hold = effect<undefined, undefined>()("hold");
@@ -215,7 +216,7 @@ test("generator: an unhandled effect at the edge closes the frame", () => {
 test("generator: finally runs when a fiber is interrupted", async () => {
   const events: string[] = [];
   const prog = Kyoot.gen(function* () {
-    const fiber = yield* Async.fork(
+    const fiber = yield* Fiber.fork(
       Kyoot.gen(function* () {
         try {
           yield* Async.never;
@@ -224,10 +225,10 @@ test("generator: finally runs when a fiber is interrupted", async () => {
         }
       }),
     );
-    yield* Async.interrupt(fiber);
-    return yield* Async.wait(fiber);
+    yield* Fiber.interrupt(fiber);
+    return yield* Fiber.wait(fiber);
   });
-  const r = await runPromise(prog);
+  const r = await Async.runPromise(prog);
   assert.equal(!r.ok && r.cause._tag, "Interrupted");
   assert.deepEqual(events, ["finally"]);
 });

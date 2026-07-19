@@ -2,7 +2,7 @@ import { Kyoot, type Kyoot as Program } from "kyoot";
 import * as Env from "kyoot/env";
 import * as Fail from "kyoot/fail";
 import * as Var from "kyoot/var";
-import { Async, runPromise } from "kyoot/async";
+import * as Async from "kyoot/async";
 import { size, type Library } from "./cases.ts";
 
 let maps: Program<number> = Kyoot.succeed(0);
@@ -84,7 +84,7 @@ export default {
     read: (result: Fail.Result<string, number>) =>
       result.ok ? result.value : result.cause._tag === "Fail" ? result.cause.error : result.cause,
   },
-  asynchronous: { run: () => runPromise(asynchronous) },
+  asynchronous: { run: () => Async.runPromise(asynchronous) },
   handlers0: { run: runSync(withUnrelatedHandlers(0)) },
   handlers10: { run: runSync(withUnrelatedHandlers(10)) },
   handlers50: { run: runSync(withUnrelatedHandlers(50)) },

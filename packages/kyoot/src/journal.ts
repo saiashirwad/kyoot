@@ -53,7 +53,7 @@ const show = (payload: unknown): string => {
   }
 };
 
-interface PendingAt<A, S extends Row, K extends keyof S> {
+interface PendingAt<A, S extends Row, K extends keyof S> extends Disposable {
   readonly done: false;
   readonly key: K;
   readonly payload: Payload<S, K>;
@@ -67,7 +67,7 @@ export type JournalPending<A, S extends Row> = { [K in keyof S]: PendingAt<A, S,
 
 export type JournalStep<A, S extends Row = {}> = Done<A> | JournalPending<A, S>;
 
-interface AnyPending {
+interface AnyPending extends Disposable {
   readonly done: false;
   readonly key: PropertyKey;
   readonly payload: unknown;
@@ -99,7 +99,7 @@ const apply = (s: AnyPending, entry: Entry): AnyStep => {
   }
 };
 
-class Journaled {
+class Journaled implements Disposable {
   readonly done = false;
   readonly key: PropertyKey;
   readonly payload: unknown;
@@ -125,6 +125,13 @@ class Journaled {
 
   cancel(): AnyStep {
     return this.answer({ kind: "cancel" });
+  }
+
+  [Symbol.dispose](): void {
+    const inner = this.inner;
+    if (inner === undefined) return;
+    this.inner = undefined;
+    inner[Symbol.dispose]();
   }
 
   private answer(

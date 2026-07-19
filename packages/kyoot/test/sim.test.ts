@@ -1,21 +1,22 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { effect, ensuring, Kyoot, type Op, type Row } from "../src/index.ts";
+import { effect, Kyoot, type Op, type Row } from "../src/index.ts";
 import * as Fail from "../src/effects/fail.ts";
 import * as Random from "../src/effects/random.ts";
-import { Async, Clock, type Fiber } from "../src/async/index.ts";
+import * as Clock from "../src/async/clock.ts";
+import * as Fiber from "../src/async/fiber.ts";
+import type { Fiber as FiberRef } from "../src/async/fiber.ts";
 import * as Sim from "../src/sim/index.ts";
 import * as Tickets from "../examples/sim/tickets.ts";
 import * as Payments from "../examples/sim/payments.ts";
 import * as Rare from "../examples/sim/rare.ts";
 
 const Note = effect<string, void>()("io/note");
-const withNotes =
-  <A, S extends Row>(program: Kyoot<A, S>) =>
-  () => {
+const withNotes = <A, S extends Row>(program: Kyoot<A, S>) =>
+  Kyoot.defer(() => {
     const seen: string[] = [];
     return program.pipe(Note.handle((s) => void seen.push(s))).map((value) => ({ value, seen }));
-  };
+  });
 
 const worker = (name: string, n: number) =>
   Kyoot.gen(function* () {
@@ -23,7 +24,7 @@ const worker = (name: string, n: number) =>
     return name;
   });
 
-const three = withNotes(Async.all([worker("a", 3), worker("b", 3), worker("c", 3)]));
+const three = withNotes(Fiber.all([worker("a", 3), worker("b", 3), worker("c", 3)]));
 
 test("sim: the same seed gives the same trace", () => {
   for (const seed of [0, 1, 7, 12345]) {
@@ -62,15 +63,15 @@ test("sim: each fiber's own effects stay in program order", () => {
 
 test("sim: two fibers joining each other are reported as a deadlock", () => {
   const program = Kyoot.gen(function* () {
-    const fibers: Fiber<unknown, unknown>[] = [];
+    const fibers: FiberRef<unknown, unknown>[] = [];
     const waitFor = (i: number) =>
       Kyoot.gen(function* () {
         yield* Clock.sleep(1);
-        return yield* Async.join(fibers[i]!);
+        return yield* Fiber.join(fibers[i]!);
       });
-    fibers.push(yield* Async.fork(waitFor(1), { name: "left" }));
-    fibers.push(yield* Async.fork(waitFor(0), { name: "right" }));
-    return yield* Async.join(fibers[0]!);
+    fibers.push(yield* Fiber.fork(waitFor(1), { name: "left" }));
+    fibers.push(yield* Fiber.fork(waitFor(0), { name: "right" }));
+    return yield* Fiber.join(fibers[0]!);
   });
   const r = Sim.run(program, { seed: 3 });
   assert.equal(r.exit.ok, false);
@@ -83,7 +84,7 @@ test("sim: two fibers joining each other are reported as a deadlock", () => {
 
 test("sim: a livelock stops at maxSteps", () => {
   const spin = Kyoot.gen(function* () {
-    while (true) yield* Async.yieldNow;
+    while (true) yield* Fiber.yieldNow;
   });
   const r = Sim.run(spin, { seed: 0, maxSteps: 50 });
   assert.deepEqual(r.exit, { ok: false, cause: { _tag: "StepLimit", steps: 51 } });
@@ -91,9 +92,9 @@ test("sim: a livelock stops at maxSteps", () => {
 
 test("sim: virtual time jumps to the next sleeper and now reads it", () => {
   const program = Kyoot.gen(function* () {
-    const slow = yield* Async.fork(Clock.sleep(3_600_000).map(() => "slow"));
-    const fast = yield* Async.fork(Clock.sleep(1_000).flatMap(() => Clock.now));
-    return [yield* Async.join(fast), yield* Async.join(slow), yield* Clock.now];
+    const slow = yield* Fiber.fork(Clock.sleep(3_600_000).map(() => "slow"));
+    const fast = yield* Fiber.fork(Clock.sleep(1_000).flatMap(() => Clock.now));
+    return [yield* Fiber.join(fast), yield* Fiber.join(slow), yield* Clock.now];
   });
   const r = Sim.run(program, { seed: 1 });
   assert.deepEqual(r.exit, { ok: true, value: [1_000, "slow", 3_600_000] });
@@ -103,7 +104,7 @@ test("sim: virtual time jumps to the next sleeper and now reads it", () => {
 test("sim: interrupt runs finalizers, including effects inside them, then join reports it", () => {
   const program = withNotes(
     Kyoot.gen(function* () {
-      const child = yield* Async.fork(
+      const child = yield* Fiber.fork(
         Kyoot.gen(function* () {
           try {
             yield* Note("started");
@@ -116,9 +117,9 @@ test("sim: interrupt runs finalizers, including effects inside them, then join r
         }),
       );
       yield* Clock.sleep(1_000);
-      yield* Async.interrupt(child);
+      yield* Fiber.interrupt(child);
       yield* Note("after interrupt");
-      return yield* Async.wait(child);
+      return yield* Fiber.wait(child);
     }),
   );
   for (let seed = 0; seed < 10; seed++) {
@@ -141,15 +142,15 @@ test("sim: when a fiber ends, its unfinished children are interrupted before it 
       }
     });
   const child = Kyoot.gen(function* () {
-    yield* Async.fork(Async.fork(guarded("grandchild")).flatMap(() => Clock.sleep(10_000)));
-    yield* Async.fork(guarded("sibling"));
+    yield* Fiber.fork(Fiber.fork(guarded("grandchild")).flatMap(() => Clock.sleep(10_000)));
+    yield* Fiber.fork(guarded("sibling"));
     yield* Clock.sleep(1);
     return "child done";
   });
   const program = withNotes(
     Kyoot.gen(function* () {
-      const c = yield* Async.fork(child);
-      const value = yield* Async.join(c);
+      const c = yield* Fiber.fork(child);
+      const value = yield* Fiber.join(c);
       yield* Note(`joined: ${value}`);
       return value;
     }),
@@ -173,7 +174,7 @@ test("sim: when a fiber ends, its unfinished children are interrupted before it 
 test("sim: main ending interrupts everything it left running", () => {
   const seen: string[] = [];
   const program = Kyoot.gen(function* () {
-    yield* Async.fork(ensuring(Clock.sleep(1_000_000), Note("background stopped")));
+    yield* Fiber.fork(Clock.sleep(1_000_000).pipe(Kyoot.ensuring(Note("background stopped"))));
     return "main";
   }).pipe(Note.handle((s) => void seen.push(s)));
   const r = Sim.run(program, { seed: 0 });
@@ -187,7 +188,7 @@ class Boom {
 }
 
 test("sim: join re-fails a child's failure and re-throws its defect", () => {
-  const failing = Async.fork(Fail.fail(new Boom())).flatMap(Async.join);
+  const failing = Fiber.fork(Fail.fail(new Boom())).flatMap(Fiber.join);
   const failed = Sim.run(failing, { seed: 0 });
   assert.ok(!failed.exit.ok && failed.exit.cause._tag === "Fail");
   assert.ok(
@@ -196,13 +197,13 @@ test("sim: join re-fails a child's failure and re-throws its defect", () => {
 
   const oops = new Error("oops");
   const throwing = Kyoot.gen(function* () {
-    const f = yield* Async.fork(
+    const f = yield* Fiber.fork(
       Kyoot.gen(function* () {
-        yield* Async.yieldNow;
+        yield* Fiber.yieldNow;
         throw oops;
       }),
     );
-    return yield* Async.join(f);
+    return yield* Fiber.join(f);
   });
   assert.deepEqual(Sim.run(throwing, { seed: 0 }).exit, {
     ok: false,
@@ -211,19 +212,18 @@ test("sim: join re-fails a child's failure and re-throws its defect", () => {
 });
 
 test("sim: timeout fails after the deadline in virtual time and interrupts the work", () => {
-  const slow = ensuring(
-    Clock.sleep(3_600_000).map(() => "late"),
-    Note("work stopped"),
-  );
-  const r = Sim.run(withNotes(Fail.run(Async.timeout(5_000, slow))), { seed: 0 });
+  const slow = Clock.sleep(3_600_000)
+    .map(() => "late")
+    .pipe(Kyoot.ensuring(Note("work stopped")));
+  const r = Sim.run(withNotes(Fail.run(Fiber.timeout(5_000, slow))), { seed: 0 });
   assert.ok(r.exit.ok);
   const inner = r.exit.value.value;
-  assert.ok(!inner.ok && inner.cause._tag === "Fail" && inner.cause.error instanceof Async.Timeout);
+  assert.ok(!inner.ok && inner.cause._tag === "Fail" && inner.cause.error instanceof Fiber.Timeout);
   assert.deepEqual(r.exit.value.seen, ["work stopped"]);
   assert.equal(r.now, 5_000);
 
   const quick = Sim.run(
-    Async.timeout(
+    Fiber.timeout(
       5_000,
       Clock.sleep(100).map(() => "fast"),
     ),
@@ -264,7 +264,7 @@ test("sim: the existing random effect is answered from the seed", () => {
 
 test("sim: an effect no one answers is raised in the fiber that performed it", () => {
   const Mystery = effect<void, number>()("mystery");
-  const r = Sim.run(Async.fork(Mystery(undefined) as Kyoot<number>).flatMap(Async.wait), {
+  const r = Sim.run(Fiber.fork(Mystery() as Kyoot<number>).flatMap(Fiber.wait), {
     seed: 0,
   });
   assert.ok(r.exit.ok && !r.exit.value.ok && r.exit.value.cause._tag === "Defect");
@@ -392,16 +392,16 @@ const increment = Kyoot.gen(function* () {
 const chatter = Kyoot.gen(function* () {
   for (let i = 0; i < 6; i++) yield* Note("noise");
 });
-const lost = () => {
+const lost = Kyoot.defer(() => {
   let value = 0;
-  return Async.all([increment, increment, chatter])
+  return Fiber.all([increment, increment, chatter])
     .pipe(
       Read.handle(() => value),
       Write.handle((v) => void (value = v)),
-      Note.handle(() => {}),
+      Note.discard,
     )
     .map(() => value);
-};
+});
 const lostCheck = (r: Sim.SimResult<number, unknown>) => r.exit.ok && r.exit.value === 2;
 
 test("shrink: a failing run stays failing, is never longer, and reaches the minimal preemptions", () => {
@@ -470,7 +470,7 @@ test("shrink: a run that passes the check is returned unchanged", () => {
 });
 
 test("format: a fiber's consecutive events share one name", () => {
-  const trace = Sim.run(withNotes(Async.all([worker("a", 2)])), { seed: 0 }).trace;
+  const trace = Sim.run(withNotes(Fiber.all([worker("a", 2)])), { seed: 0 }).trace;
   assert.ok(
     Sim.format(trace, { collapse: false })
       .split("\n")
@@ -518,8 +518,8 @@ test("sim: a handler can fail with a typed error", () => {
 
 test("sim: a typed handler failure is catchable and reaches a joined fiber", () => {
   const program = Kyoot.gen(function* () {
-    const fiber = yield* Async.fork(lookup("missing"));
-    const exit = yield* Async.wait(fiber);
+    const fiber = yield* Fiber.fork(lookup("missing"));
+    const exit = yield* Fiber.wait(fiber);
     const recovered = yield* lookup("missing").pipe(Fail.catchAll((e: NotFound) => e.key.length));
     return [exit, recovered] as const;
   }).pipe(lookupHandler);
@@ -540,7 +540,7 @@ const ambient = {
 for (const [name, use] of Object.entries(ambient)) {
   test(`sim guard: ${name} inside a simulated program is a defect`, () => {
     const program = Kyoot.gen(function* () {
-      yield* Async.yieldNow;
+      yield* Fiber.yieldNow;
       return use();
     });
     const r = Sim.run(program, { seed: 1 });
@@ -560,22 +560,20 @@ test("sim guard: globals are restored after a run, also after a failure", () => 
   same();
   Sim.run(
     Kyoot.gen(function* () {
-      yield* Async.yieldNow;
+      yield* Fiber.yieldNow;
       return Date.now();
     }),
     { seed: 1 },
   );
   same();
-  assert.throws(
-    () =>
-      Sim.run(
-        () => {
-          throw new Error("factory broke");
-        },
-        { seed: 1 },
-      ),
-    /factory broke/,
+  const broken = Sim.run(
+    Kyoot.defer((): never => {
+      throw new Error("factory broke");
+    }),
+    { seed: 1 },
   );
+  assert.ok(!broken.exit.ok && broken.exit.cause._tag === "Defect");
+  assert.match(String((broken.exit.cause as { defect: Error }).defect.message), /factory broke/);
   same();
   assert.throws(
     () =>
@@ -595,9 +593,9 @@ test("sim guard: globals are restored after a run, also after a failure", () => 
 });
 
 test("sim guard: explore and shrink runs are guarded too", () => {
-  const program = Async.all([
+  const program = Fiber.all([
     Kyoot.gen(function* () {
-      yield* Async.yieldNow;
+      yield* Fiber.yieldNow;
       return Date.now();
     }),
   ]);
@@ -614,7 +612,7 @@ test("sim guard: explore and shrink runs are guarded too", () => {
 test("sim guard: { guard: false } lets ambient globals through", () => {
   const r = Sim.run(
     Kyoot.gen(function* () {
-      yield* Async.yieldNow;
+      yield* Fiber.yieldNow;
       return typeof Date.now();
     }),
     { seed: 1, guard: false },

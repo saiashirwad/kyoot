@@ -1,12 +1,10 @@
-import { effect, answering } from "../core.ts";
+import { answering, effect, perRun } from "../core.ts";
 
 const random = effect<void, number>()("random");
 
-export const next = random(undefined);
+export const next = random();
 
 export const handle = random.handle;
-
-export const handleWith = random.handleWith;
 
 export const intercept = random.intercept;
 
@@ -22,11 +20,11 @@ const step = (seed: number) => {
 };
 
 export const seeded = (seed: number) =>
-  random.handleWith(() => {
+  perRun(() => {
     let s = seed;
-    return () => {
+    return random.handle(() => {
       const [x, s2] = step(s);
       s = s2;
       return x;
-    };
+    });
   });

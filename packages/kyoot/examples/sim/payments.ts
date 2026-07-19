@@ -1,7 +1,9 @@
 import { effect, Kyoot, type Row } from "../../src/index.ts";
 import * as Fail from "../../src/effects/fail.ts";
 import * as Random from "../../src/effects/random.ts";
-import { Async, Clock, runPromise } from "../../src/async/index.ts";
+import * as Async from "../../src/async/index.ts";
+import * as Clock from "../../src/async/clock.ts";
+import * as Fiber from "../../src/async/fiber.ts";
 import * as Sim from "../../src/sim/index.ts";
 
 type ChargeRequest = { readonly order: string; readonly cents: number; readonly key?: string };
@@ -16,7 +18,7 @@ const pay = (order: string, cents: number, options: { readonly idempotent: boole
     for (let attempt = 1; attempt <= 8; attempt++) {
       const key = options.idempotent ? `${order}-charge` : undefined;
       const reply = yield* Fail.run(
-        Async.timeout(10_000, Gateway({ order, cents, key }), { name: "charge" }),
+        Fiber.timeout(10_000, Gateway({ order, cents, key }), { name: "charge" }),
       );
       if (reply.ok && reply.value.status === 200) return `paid on attempt ${attempt}`;
       yield* Clock.sleep(Math.min(30_000 * 2 ** (attempt - 1), 3_600_000));
@@ -24,9 +26,8 @@ const pay = (order: string, cents: number, options: { readonly idempotent: boole
     return yield* Fail.fail(new GaveUp());
   });
 
-export const withGateway =
-  <A, S extends Row>(program: Kyoot<A, S>) =>
-  () => {
+export const withGateway = <A, S extends Row>(program: Kyoot<A, S>) =>
+  Kyoot.defer(() => {
     const charges: string[] = [];
     const seen = new Set<string>();
     const handler = Gateway.handle((req) =>
@@ -43,7 +44,7 @@ export const withGateway =
       }),
     );
     return program.pipe(handler, Fail.run).map((outcome) => ({ outcome, charges }));
-  };
+  });
 
 export const chargedOnce = (
   r: Sim.SimResult<
@@ -77,7 +78,7 @@ export const liveGateway = () => {
 
 export const runLive = async () => {
   const { charges, handlers } = liveGateway();
-  const value = await runPromise(safe.pipe(handlers, Fail.run));
+  const value = await Async.runPromise(safe.pipe(handlers, Fail.run));
   return { value, charges };
 };
 

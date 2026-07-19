@@ -7,7 +7,7 @@ type Event =
   | { readonly type: "cancel" };
 
 const Recv = effect<void, Event>()("recv");
-const recv = Recv(undefined);
+const recv = Recv();
 
 const shopping = Kyoot.gen(function* () {
   const cart: string[] = [];

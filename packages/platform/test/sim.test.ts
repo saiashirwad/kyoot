@@ -5,13 +5,15 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { Kyoot } from "kyoot";
 import * as Fail from "kyoot/fail";
-import { Async, Clock, runPromise } from "kyoot/async";
+import * as Async from "kyoot/async";
+import * as Clock from "kyoot/clock";
+import * as Fiber from "kyoot/fiber";
 import * as Sim from "kyoot/sim";
 import { FileSystem, Memory } from "@kyoot/platform";
 import * as Node from "@kyoot/platform/node";
 
 const copyTwice = (from: string, to: string) =>
-  Async.all(
+  Fiber.all(
     [0, 1].map(() =>
       Kyoot.gen(function* () {
         const text = yield* FileSystem.readFile(from);
@@ -37,7 +39,7 @@ test("fs effects: Memory.fs handles them in sim, Node.fs handles them live", asy
   const root = await fsp.mkdtemp(join(tmpdir(), "kyoot-sim-"));
   try {
     await fsp.writeFile(join(root, "in"), "ab");
-    await runPromise(copyTwice(join(root, "in"), join(root, "out")).pipe(Node.fs));
+    await Async.runPromise(copyTwice(join(root, "in"), join(root, "out")).pipe(Node.fs));
     assert.equal(await fsp.readFile(join(root, "out"), "utf8"), "abab");
   } finally {
     await fsp.rm(root, { recursive: true, force: true });
@@ -48,7 +50,7 @@ test("fs effects: Memory.fs fails with a typed FsError the program catches in si
   const readOr = (path: string) =>
     FileSystem.readFile(path).pipe(Fail.catchAll((e: FileSystem.FsError) => `${e.code}:${e.path}`));
   const caught = Sim.run(
-    Async.all([readOr("/nope"), readOr("/yes")]).pipe(Fail.orThrow, Memory.fs({ "/yes": "data" })),
+    Fiber.all([readOr("/nope"), readOr("/yes")]).pipe(Fail.orThrow, Memory.fs({ "/yes": "data" })),
     { seed: 1 },
   );
   assert.ok(caught.exit.ok);

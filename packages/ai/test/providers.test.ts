@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import * as Fail from "kyoot/fail";
 import { Events, Model, Provider, type Request } from "@kyoot/ai";
-import { Clock, runPromise } from "kyoot/async";
+import * as Async from "kyoot/async";
+import * as Clock from "kyoot/clock";
 
 const options = { url: "https://example.test/chat", model: "test", apiKey: "secret" };
 const request: Request = { messages: [{ role: "user", content: "hello" }] };
@@ -52,7 +53,7 @@ test("chatCompletions streams text, a split tool call, and usage", async () => {
     ]);
 
   try {
-    const [completion, events] = await runPromise(
+    const [completion, events] = await Async.runPromise(
       Model(request).pipe(Provider.chatCompletions(options), Events.collect, Fail.orThrow),
     );
     assert.deepEqual(completion, {
@@ -79,7 +80,7 @@ test("chatCompletions retries 429 with virtual backoff", async () => {
   };
 
   try {
-    const r = await runPromise(
+    const r = await Async.runPromise(
       Model(request).pipe(
         Provider.chatCompletions(options),
         Events.discard,
@@ -103,7 +104,7 @@ test("chatCompletions does not retry 401", async () => {
   };
 
   try {
-    const [r, elapsed] = await runPromise(
+    const [r, elapsed] = await Async.runPromise(
       Model(request).pipe(
         Provider.chatCompletions(options),
         Events.discard,
@@ -131,7 +132,7 @@ test("chatCompletions fails a stream that ends without [DONE]", async () => {
   globalThis.fetch = async () =>
     response([event({ choices: [{ delta: { content: "partial" } }] })]);
   try {
-    const result = await runPromise(
+    const result = await Async.runPromise(
       Model(request).pipe(Provider.chatCompletions(options), Events.discard, Fail.run),
     );
     assert.ok(

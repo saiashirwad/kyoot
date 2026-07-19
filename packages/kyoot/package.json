@@ -13,6 +13,8 @@
     "./random": "./src/effects/random.ts",
     "./resource": "./src/effects/resource.ts",
     "./var": "./src/effects/var.ts",
+    "./clock": "./src/async/clock.ts",
+    "./fiber": "./src/async/fiber.ts",
     "./async": "./src/async/index.ts",
     "./sim": "./src/sim/index.ts",
     "./journal": "./src/journal.ts"

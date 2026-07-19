@@ -59,14 +59,14 @@ export const checkout = (order: Order, card: string) =>
   }).pipe(Total.run(0));
 
 export const inMemoryInventory = (stock: Record<string, number>) =>
-  Inventory.handleWith(() => {
+  Kyoot.perRun(() => {
     const left = new Map(Object.entries(stock));
-    return ({ sku, qty }) => {
+    return Inventory.handle(({ sku, qty }) => {
       const have = left.get(sku) ?? 0;
       if (have < qty) return false;
       left.set(sku, have - qty);
       return true;
-    };
+    });
   });
 
 if (import.meta.main) {

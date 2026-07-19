@@ -5,7 +5,8 @@ import * as Random from "kyoot/random";
 import * as Var from "kyoot/var";
 import { AI, Events, Provider } from "@kyoot/ai";
 import { z } from "zod";
-import { Async, runPromise } from "kyoot/async";
+import * as Async from "kyoot/async";
+import * as Fiber from "kyoot/fiber";
 
 const motions = [
   "Tabs are better than spaces",
@@ -53,7 +54,7 @@ const debate = Kyoot.gen(function* () {
       transcript += `${name}: ${speech}\n`;
       cue = `Your opponent said: "${speech}". Respond.`;
     }
-    const verdicts = yield* Async.all([judge(transcript), judge(transcript), judge(transcript)]);
+    const verdicts = yield* Fiber.all([judge(transcript), judge(transcript), judge(transcript)]);
     yield* Score.update((s) =>
       verdicts.reduce((s, { winner }) => ({ ...s, [winner]: s[winner] + 1 }), s),
     );
@@ -62,7 +63,7 @@ const debate = Kyoot.gen(function* () {
   }
 });
 
-const [[[, score]]] = await runPromise(
+const [[[, score]]] = await Async.runPromise(
   debate
     .pipe(
       Score.run({ Ada: 0, Linus: 0 }),

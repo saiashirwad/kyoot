@@ -33,7 +33,7 @@ export const tag =
       set: effect<V, void>(),
       update: effect<(value: V) => V, void>(),
     });
-    const getOp = ops.get(undefined);
+    const getOp = ops.get();
     return {
       get: getOp,
       set: ops.set,

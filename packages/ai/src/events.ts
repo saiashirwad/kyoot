@@ -1,5 +1,4 @@
-import { effect, Kyoot } from "kyoot";
-import type { Kyoot as K, Op, Row } from "kyoot";
+import { effect } from "kyoot";
 import type { ToolCall } from "./model.ts";
 
 export type Event =
@@ -11,19 +10,9 @@ const event = effect<Event, void>()("ai/event");
 
 export const emit = event;
 export const handle = event.handle;
-export const handleWith = event.handleWith;
 export const intercept = event.intercept;
-
-export const collect = <A, S extends Row & { "ai/event"?: Op<Event, void> }>(k: K<A, S>) =>
-  Kyoot.gen(function* () {
-    const items: Event[] = [];
-    const value = yield* k.pipe(
-      event.handle((e) => {
-        items.push(e);
-      }),
-    );
-    return [value, items] as const;
-  });
+export const collect = event.collect;
+export const discard = event.discard;
 
 export const print = event.handle((e) => {
   process.stdout.write(
@@ -34,5 +23,3 @@ export const print = event.handle((e) => {
         : `← ${e.content}\n`,
   );
 });
-
-export const discard = event.handle(() => {});

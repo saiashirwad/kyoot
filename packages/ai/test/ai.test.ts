@@ -7,15 +7,14 @@ import type { Op } from "kyoot";
 import { z } from "zod";
 import {
   AI,
-  Approve,
   Events,
   Model,
-  needsApproval,
   TooManyRounds,
   Tool,
   type Completion,
   type Requires,
   type Request,
+  type ToolInvocation,
 } from "@kyoot/ai";
 
 type Expect<T extends true> = T;
@@ -167,9 +166,14 @@ test("events: text from the provider, calls and results from the loop", () => {
   );
 });
 
-test("approval is an effect the tool performs", () => {
+test("aroundTool intercepts tool dispatch with typed effects", () => {
+  const Approve = effect<ToolInvocation, boolean>()("approve");
   const seen: Request[] = [];
-  const program = AI.ask("2+2?", { tools: [needsApproval(calc)] }).pipe(
+  const program = AI.ask("2+2?", {
+    tools: [calc],
+    aroundTool: (call, next) =>
+      Approve(call).flatMap((ok) => (ok ? next(call.args) : Kyoot.succeed({ denied: true }))),
+  }).pipe(
     scripted([call("calc", { expression: "2+2" }), say("done")], seen),
     evaluate,
     Events.discard,

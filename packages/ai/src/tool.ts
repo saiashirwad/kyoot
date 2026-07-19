@@ -1,4 +1,3 @@
-import { effect, Kyoot } from "kyoot";
 import type { Kyoot as K, Row } from "kyoot";
 import type { ToolSchema } from "./model.ts";
 import { jsonSchema, type Schema } from "./schema.ts";
@@ -22,14 +21,3 @@ export const schemaOf = (t: Tool): ToolSchema => ({
   description: t.description,
   parameters: jsonSchema(t.args),
 });
-
-export const Approve = effect<{ readonly tool: string; readonly args: unknown }, boolean>()(
-  "ai/approve",
-);
-
-export const needsApproval = <A, R, S extends Row>(tool: Tool<A, R, S>) =>
-  Tool(tool.name, tool.description, tool.args, (args) =>
-    Kyoot.gen(function* () {
-      return (yield* Approve({ tool: tool.name, args })) ? yield* tool.run(args) : { denied: true };
-    }),
-  );

@@ -1,6 +1,6 @@
 import { Kyoot } from "kyoot";
 import * as Fail from "kyoot/fail";
-import type { Kyoot as K, MergeAll, Op } from "kyoot";
+import type { Kyoot as K, MergeAll, Op, Row } from "kyoot";
 import * as Events from "./events.ts";
 import { Model, type Completion, type Message, type Request } from "./model.ts";
 import * as Schema from "./schema.ts";
@@ -10,21 +10,33 @@ export class TooManyRounds {
   readonly _tag = "TooManyRounds";
 }
 
-export interface Options<T extends Tool = never> {
+export interface ToolInvocation {
+  readonly tool: string;
+  readonly args: unknown;
+}
+
+export type ToolInterceptor<S extends Row = {}> = (
+  call: ToolInvocation,
+  next: (args: unknown) => K<unknown, {}>,
+) => K<unknown, S>;
+
+export interface Options<T extends Tool = never, M extends Row = {}> {
   readonly tools?: readonly T[];
   readonly rounds?: number;
   readonly model?: string;
   readonly temperature?: number;
   readonly maxTokens?: number;
+  readonly aroundTool?: ToolInterceptor<M>;
 }
 
-export type Requires<T extends Tool> = MergeAll<
+export type Requires<T extends Tool, M extends Row = {}> = MergeAll<
   | {
       "ai/model": Op<Request, Completion>;
       "ai/event": Op<Events.Event, void>;
       fail: Op<TooManyRounds, never>;
     }
   | (T extends Tool<any, any, infer S> ? Omit<S, "fail"> : never)
+  | Omit<M, "fail">
 >;
 
 const show = (e: unknown) => (e instanceof Error ? e.message : JSON.stringify(e));
@@ -37,17 +49,19 @@ const parse = <A>(schema: Schema.Schema<A>, raw: string): { args: A } | { error:
   }
 };
 
-const run = (tool: Tool, args: unknown) =>
-  tool
-    .run(args)
+const run = (tool: Tool, args: unknown, around?: ToolInterceptor<any>) => {
+  const base = (a: unknown) => tool.run(a) as K<unknown, {}>;
+  const ran = around ? around({ tool: tool.name, args }, base) : base(args);
+  return ran
     .map((v) => JSON.stringify(v) ?? "null")
     .pipe(Fail.catchAll((e: unknown) => Kyoot.succeed(`error: ${show(e)}`)));
+};
 
-export const loop = <A, T extends Tool = never>(
+export const loop = <A, T extends Tool = never, M extends Row = {}>(
   messages: readonly Message[],
-  { tools = [], rounds = 8, model, temperature, maxTokens }: Options<T>,
+  { tools = [], rounds = 8, model, temperature, maxTokens, aroundTool }: Options<T, M>,
   schema?: Schema.Schema<A>,
-): K<readonly [A, Message[]], Requires<T>> =>
+): K<readonly [A, Message[]], Requires<T, M>> =>
   Kyoot.gen(function* () {
     if (schema && tools.some((tool) => tool.name === "answer"))
       throw new Error("Tool name answer is reserved for structured output");
@@ -76,7 +90,7 @@ export const loop = <A, T extends Tool = never>(
         const tool = final ? undefined : tools.find((t) => t.name === call.name);
         const args = final ? schema : tool?.args;
         const r = args ? parse(args, call.arguments) : { error: `unknown tool ${call.name}` };
-        const content = "error" in r ? r.error : tool ? yield* run(tool, r.args) : "ok";
+        const content = "error" in r ? r.error : tool ? yield* run(tool, r.args, aroundTool) : "ok";
         added.push({ role: "tool", toolCallId: call.id, content });
         yield* Events.emit({ type: "result", call, content });
         if (final && !("error" in r)) return [r.args as A, added] as const;

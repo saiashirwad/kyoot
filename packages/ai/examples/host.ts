@@ -10,7 +10,9 @@ const forecast = Tool("forecast", "Weather for a city", z.object({ city: z.strin
 const agent = AI.ask("Do I need an umbrella in Pune?", {
   tools: [forecast],
   aroundTool: (call, next) =>
-    Approve(call).flatMap((ok) => (ok ? next(call.args) : Kyoot.succeed({ denied: true }))),
+    Kyoot.gen(function* () {
+      return (yield* Approve(call)) ? yield* next(call.args) : { denied: true };
+    }),
 }).pipe(Events.discard, Fail.orThrow);
 
 export const host = (modelReplies: Completion[]) => {

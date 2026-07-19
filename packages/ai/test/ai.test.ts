@@ -173,7 +173,9 @@ test("aroundTool intercepts tool dispatch with typed effects", () => {
   const program = AI.ask("2+2?", {
     tools: [calc],
     aroundTool: (call, next) =>
-      Approve(call).flatMap((ok) => (ok ? next(call.args) : Kyoot.succeed({ denied: true }))),
+      Kyoot.gen(function* () {
+        return (yield* Approve(call)) ? yield* next(call.args) : { denied: true };
+      }),
   }).pipe(
     scripted([call("calc", { expression: "2+2" }), say("done")], seen),
     evaluate,
@@ -203,7 +205,7 @@ test("a tool's typed failure goes back to the model, not up the stack", () => {
 
 test("void tools produce string receipts", () => {
   const seen: Request[] = [];
-  const noop = Tool("noop", "no result", z.object({}), () => Kyoot.succeed(undefined));
+  const noop = Tool("noop", "no result", z.object({}), () => {});
   Kyoot.runSync(
     AI.ask("go", { tools: [noop] }).pipe(
       scripted([call("noop", {}), say("done")], seen),
@@ -216,7 +218,7 @@ test("void tools produce string receipts", () => {
 
 test("structured output rejects a tool named answer before running it", () => {
   let executions = 0;
-  const answer = Tool("answer", "collision", z.object({}), () => Kyoot.succeed(++executions));
+  const answer = Tool("answer", "collision", z.object({}), () => ++executions);
   assert.throws(
     () =>
       Kyoot.runSync(

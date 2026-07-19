@@ -14,8 +14,6 @@ export const handle = event.handle;
 export const handleWith = event.handleWith;
 export const intercept = event.intercept;
 
-export const forEach = (f: (e: Event) => void) => event.handle(f);
-
 export const collect = <A, S extends Row & { "ai/event"?: Op<Event, void> }>(k: K<A, S>) =>
   Kyoot.gen(function* () {
     const items: Event[] = [];

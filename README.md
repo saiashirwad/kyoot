@@ -116,7 +116,7 @@ Replay any schedule exactly with `Sim.run(program, { seed, strategy: Sim.replay(
 | `kyoot/random`   | `next`, `int`, `live`, `seeded`                                  |
 | `kyoot/resource` | `acquire(open, close)`, `run`                                    |
 | `kyoot/journal`  | `step`, `Diverged`                                               |
-| `kyoot/async`    | `Async`, `Clock`, `Retry`, `runPromise`, `runFiber`              |
+| `kyoot/async`    | `Async`, `Clock`, `runPromise`, `runFiber`                       |
 | `kyoot/sim`      | `run`, `explore`, `shrink`, `random`, `bounded`, `pct`, `replay` |
 
 ## Packages

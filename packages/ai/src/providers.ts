@@ -3,7 +3,7 @@ import * as Fail from "kyoot/fail";
 import { Model, type Message, type Request, type ToolCall } from "./model.ts";
 import { events } from "./sse.ts";
 import * as Events from "./events.ts";
-import { Async, Retry } from "kyoot/async";
+import { Async, type RetryPolicy } from "kyoot/async";
 
 export class ProviderError {
   readonly _tag = "ProviderError";
@@ -19,7 +19,7 @@ export interface Options {
   readonly url: string;
   readonly model: string;
   readonly apiKey: string;
-  readonly retry?: Retry.Policy;
+  readonly retry?: RetryPolicy;
 }
 
 interface Chunk {
@@ -104,7 +104,7 @@ const complete = ({ url, model, apiKey }: Options, req: Request) =>
 export const chatCompletions = (options: Options) =>
   Model.handle((req) =>
     complete(options, req).pipe(
-      Retry.retry(
+      Async.retry(
         options.retry ?? {
           times: 3,
           delay: (n) => 500 * 2 ** n,

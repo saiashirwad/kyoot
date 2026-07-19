@@ -222,9 +222,6 @@ export interface DeclaredEffect<K extends string, P, A, C extends Row = {}> {
   readonly handle: <R extends Body<A>>(onOp: (payload: P) => R) => Handle<K, P, A, R, C>;
   readonly handleWith: <R extends Body<A>>(make: () => (payload: P) => R) => Handle<K, P, A, R, C>;
   readonly control: <ROp>(onOp: (payload: P, resume: Resume<A, C>) => ROp) => Control<K, P, A, ROp>;
-  readonly controlWith: <ROp>(
-    make: () => (payload: P, resume: Resume<A, C>) => ROp,
-  ) => Control<K, P, A, ROp>;
   readonly intercept: Intercept<K, P, A, C>;
 }
 
@@ -250,16 +247,11 @@ export const effect = <P, A, C extends Row = {}>(): EffectSpec<P, A, C> =>
       <ROp>(onOp: (payload: P, resume: Resume<A, C>) => ROp): Control<K, P, A, ROp> =>
       (k) =>
         makeHandler(key, k, lift(onOp) as unknown as OnOp) as never;
-    const controlWith =
-      <ROp>(make: () => (payload: P, resume: Resume<A, C>) => ROp): Control<K, P, A, ROp> =>
-      (k) =>
-        unit.flatMap(() => makeHandler(key, k, lift(make()) as unknown as OnOp)) as never;
     return Object.assign(perform, {
       key,
       handle,
       handleWith,
       control,
-      controlWith,
       intercept: makeIntercept<K, P, A, C>(key),
     });
   }) as EffectSpec<P, A, C>;

@@ -71,7 +71,7 @@ type Failing = { fail: RowOp<FsError, never> };
 
 export type FsRow = { [N in Name as `fs/${N}`]: RowOp<Payload[N], Answer[N]> };
 
-export const ops = service("fs", {
+const ops = service("fs", {
   readFile: effect<Payload["readFile"], Answer["readFile"], Failing>(),
   writeFile: effect<Payload["writeFile"], Answer["writeFile"], Failing>(),
   appendFile: effect<Payload["appendFile"], Answer["appendFile"], Failing>(),

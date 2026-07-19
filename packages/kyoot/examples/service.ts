@@ -2,7 +2,7 @@ import { effect, Kyoot } from "../src/index.ts";
 import * as Emit from "../src/effects/emit.ts";
 import * as Fail from "../src/effects/fail.ts";
 import * as Log from "../src/effects/log.ts";
-import { Async, Clock, Retry, runPromise } from "../src/async/index.ts";
+import { Async, Clock, runPromise } from "../src/async/index.ts";
 
 interface Prompt {
   readonly messages: readonly string[];
@@ -41,7 +41,7 @@ const flakyModel = (failures: number) =>
         return reply;
       });
 
-    return (prompt) => complete(prompt).pipe(Retry.retry({ times: 3, delay: (n) => 50 * 2 ** n }));
+    return (prompt) => complete(prompt).pipe(Async.retry({ times: 3, delay: (n) => 50 * 2 ** n }));
   });
 
 const localSearch = Search.handle(({ query }) => [`${query} → doc 1`, `${query} → doc 2`]);

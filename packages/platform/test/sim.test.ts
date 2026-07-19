@@ -22,11 +22,10 @@ const copyTwice = (from: string, to: string) =>
 
 test("fs effects: Memory.fs handles them in sim, Node.fs handles them live", async () => {
   const slowRead = FileSystem.intercept({
-    readFile: (p, next) =>
-      Kyoot.gen(function* () {
-        yield* Clock.sleep(2);
-        return yield* next(p);
-      }),
+    *readFile(p, next) {
+      yield* Clock.sleep(2);
+      return yield* next(p);
+    },
   });
   const r = Sim.run(copyTwice("/in", "/out").pipe(slowRead, Memory.fs({ "/in": "ab" })), {
     seed: 3,

@@ -47,21 +47,18 @@ test("a failure lands at the op, where the program's own catch sees it", async (
 
 test("handlers between the program and the file system see every op", () => {
   const audit = FileSystem.intercept({
-    writeFile: (p, next) =>
-      Kyoot.gen(function* () {
-        yield* Log.info(`writeFile ${p.path}`);
-        return yield* next(p);
-      }),
-    readDir: (p, next) =>
-      Kyoot.gen(function* () {
-        yield* Log.info(`readDir ${p.path}`);
-        return yield* next(p);
-      }),
-    readFile: (p, next) =>
-      Kyoot.gen(function* () {
-        yield* Log.info(`readFile ${p.path}`);
-        return yield* next(p);
-      }),
+    *writeFile(p, next) {
+      yield* Log.info(`writeFile ${p.path}`);
+      return yield* next(p);
+    },
+    *readDir(p, next) {
+      yield* Log.info(`readDir ${p.path}`);
+      return yield* next(p);
+    },
+    *readFile(p, next) {
+      yield* Log.info(`readFile ${p.path}`);
+      return yield* next(p);
+    },
   });
   const dryRun = FileSystem.intercept({
     writeFile: (p) => Log.warn(`skipped ${p.path}`),

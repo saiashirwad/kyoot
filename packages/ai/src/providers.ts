@@ -59,7 +59,7 @@ const complete = ({ url, model, apiKey }: Options, req: Request) =>
         signal,
         headers: { "content-type": "application/json", authorization: `Bearer ${apiKey}` },
         body: JSON.stringify({
-          model,
+          model: req.model ?? model,
           stream: true,
           stream_options: { include_usage: true },
           messages: req.messages.map(toApi),

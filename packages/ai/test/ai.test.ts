@@ -12,19 +12,20 @@ import {
   TooManyRounds,
   Tool,
   type Completion,
-  type Requires,
   type Request,
   type ToolInvocation,
 } from "@kyoot/ai";
 
 type Expect<T extends true> = T;
 type Equal<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
+type RowOf<K> = K extends Kyoot<any, infer S> ? S : never;
 
 const Calc = effect<{ expression: string }, number>()("calc");
 const calc = Tool("calc", "arithmetic", z.object({ expression: z.string() }), Calc);
 const emitting = Tool("emitting", "emits numbers", z.object({}), () => Emit.value(1));
-type _emittingRow = Expect<Equal<Requires<typeof emitting>["emit"], Op<number, void>>>;
-type _eventRow = Expect<Equal<Requires<typeof emitting>["ai/event"], Op<Events.Event, void>>>;
+const emittingAsk = AI.ask("emit", { tools: [emitting] });
+type _emittingRow = Expect<Equal<RowOf<typeof emittingAsk>["emit"], Op<number, void>>>;
+type _eventRow = Expect<Equal<RowOf<typeof emittingAsk>["ai/event"], Op<Events.Event, void>>>;
 const evaluate = Calc.handle(({ expression }) => (expression === "2+2" ? 4 : NaN));
 
 const call = (name: string, args: object): Completion => ({

@@ -114,7 +114,7 @@ export const chatCompletions = (options: Options) =>
     ),
   );
 
-export const Deepseek = (options: Partial<Options> = {}) => {
+export const deepseek = (options: Partial<Options> = {}) => {
   const apiKey = options.apiKey ?? process.env.DEEPSEEK_API_KEY;
   if (!apiKey) throw new Error("DEEPSEEK_API_KEY is not set");
   return chatCompletions({
@@ -125,7 +125,7 @@ export const Deepseek = (options: Partial<Options> = {}) => {
   });
 };
 
-export const OpenAI = (options: Partial<Options> = {}) => {
+export const openai = (options: Partial<Options> = {}) => {
   const apiKey = options.apiKey ?? process.env.OPENAI_API_KEY;
   if (!apiKey) throw new Error("OPENAI_API_KEY is not set");
   return chatCompletions({

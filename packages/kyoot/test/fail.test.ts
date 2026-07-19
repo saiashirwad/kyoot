@@ -39,7 +39,7 @@ test("defects bypass Fail.catchAll", () => {
     .map(() => {
       throw boom;
     })
-    .pipe(Fail.catchAll(() => Kyoot.succeed("recovered")));
+    .pipe(Fail.catchAll(() => "recovered"));
   assert.throws(
     () => Kyoot.runSync(k),
     (e) => e === boom,
@@ -50,7 +50,7 @@ test("Fail.catchAll replaces a typed failure with a new computation", () => {
   const k = Kyoot.gen(function* () {
     yield* Fail.fail("bad");
     return "unreachable";
-  }).pipe(Fail.catchAll((e: string) => Kyoot.succeed(`caught ${e}`)));
+  }).pipe(Fail.catchAll((e: string) => `caught ${e}`));
   assert.equal(Kyoot.runSync(k), "caught bad");
 });
 
@@ -93,7 +93,7 @@ class Timeout {
 test("Fail.catchTag: handles one tag and re-fails the rest", () => {
   const prog = (e: NotFound | Timeout) =>
     Fail.fail(e).pipe(
-      Fail.catchTag("NotFound", () => Kyoot.succeed("recovered")),
+      Fail.catchTag("NotFound", () => "recovered"),
       Fail.run,
     );
   assert.deepEqual(Kyoot.runSync(prog(new NotFound())), { ok: true, value: "recovered" });

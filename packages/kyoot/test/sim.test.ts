@@ -236,7 +236,7 @@ test("sim: timeout fails after the deadline in virtual time and interrupts the w
 test("sim: ordinary handlers can sleep, fail, and draw seeded randomness", () => {
   const Flaky = effect<void, number, { fail: Op<string, never> }>()("io/flaky");
   const program = Flaky(undefined).pipe(
-    Fail.catchAll((e: string) => Kyoot.succeed(e)),
+    Fail.catchAll((e: string) => e),
     Flaky.handle(() =>
       Kyoot.gen(function* () {
         if ((yield* Random.next()) < 0.5) return yield* Fail.fail("connection reset");
@@ -520,9 +520,7 @@ test("sim: a typed handler failure is catchable and reaches a joined fiber", () 
   const program = Kyoot.gen(function* () {
     const fiber = yield* Async.fork(lookup("missing"));
     const exit = yield* Async.wait(fiber);
-    const recovered = yield* lookup("missing").pipe(
-      Fail.catchAll((e: NotFound) => Kyoot.succeed(e.key.length)),
-    );
+    const recovered = yield* lookup("missing").pipe(Fail.catchAll((e: NotFound) => e.key.length));
     return [exit, recovered] as const;
   }).pipe(lookupHandler);
   const r = Sim.run(program, { seed: 2 });

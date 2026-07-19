@@ -80,7 +80,7 @@ test("a handler aborted by a failure no longer answers after the catch", () => {
       return yield* Fail.fail("boom");
     }).pipe(
       answer("inner"),
-      Fail.catchAll((e: string) => Kyoot.succeed(e)),
+      Fail.catchAll((e: string) => e),
     );
     return [caught, yield* Ask("after")];
   }).pipe(answer("outer"));

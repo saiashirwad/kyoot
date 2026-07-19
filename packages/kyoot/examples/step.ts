@@ -25,7 +25,10 @@ const paying = (cart: readonly string[]) =>
   });
 
 const cancellable = Recv.control((_, resume) =>
-  recv.flatMap((event) => (event.type === "cancel" ? Kyoot.succeed("cancelled") : resume(event))),
+  Kyoot.gen(function* () {
+    const event = yield* recv;
+    return event.type === "cancel" ? "cancelled" : yield* resume(event);
+  }),
 );
 
 const checkout = (log: string[]) =>

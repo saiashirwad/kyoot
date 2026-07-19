@@ -85,6 +85,8 @@ const ops = service("fs", {
 
 export const handle = ops.handle;
 
+export const handleWith = ops.handleWith;
+
 export const intercept = ops.intercept;
 
 export const readFile = (path: string) => ops.readFile({ path });

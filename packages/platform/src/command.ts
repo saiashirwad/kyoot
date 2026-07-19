@@ -34,6 +34,8 @@ const command = effect<Op, Output, { fail: RowOp<CommandError, never> }>()("comm
 
 export const handle = command.handle;
 
+export const handleWith = command.handleWith;
+
 export const intercept = command.intercept;
 
 export const run = (name: string, args: readonly string[] = [], options: Options = {}) =>

@@ -5,9 +5,21 @@ import * as Log from "kyoot/log";
 import { FileSystem, Memory } from "@kyoot/platform";
 
 const audit = FileSystem.intercept({
-  writeFile: (p, next) => Log.info(`writeFile ${p.path}`).flatMap(() => next(p)),
-  readDir: (p, next) => Log.info(`readDir ${p.path}`).flatMap(() => next(p)),
-  readFile: (p, next) => Log.info(`readFile ${p.path}`).flatMap(() => next(p)),
+  writeFile: (p, next) =>
+    Kyoot.gen(function* () {
+      yield* Log.info(`writeFile ${p.path}`);
+      return yield* next(p);
+    }),
+  readDir: (p, next) =>
+    Kyoot.gen(function* () {
+      yield* Log.info(`readDir ${p.path}`);
+      return yield* next(p);
+    }),
+  readFile: (p, next) =>
+    Kyoot.gen(function* () {
+      yield* Log.info(`readFile ${p.path}`);
+      return yield* next(p);
+    }),
 });
 
 const plainPosix = (path: string) =>
@@ -47,7 +59,7 @@ const dryRun = FileSystem.intercept({
   rename: skip("rename"),
 });
 
-const code = Fail.catchTag("FsError", (e: FileSystem.FsError) => Kyoot.succeed(e.code));
+const code = Fail.catchTag("FsError", (e: FileSystem.FsError) => e.code);
 
 const program = Kyoot.gen(function* () {
   yield* FileSystem.writeFile("/work/report.txt", "draft");

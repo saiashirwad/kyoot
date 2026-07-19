@@ -35,11 +35,11 @@ const confine = (dir: string) => {
   });
 };
 
-const code = Fail.catchTag("FsError", (e: FileSystem.FsError) => Kyoot.succeed(e.code));
+const code = Fail.catchTag("FsError", (e: FileSystem.FsError) => e.code);
 
 test("a failure lands at the op, where the program's own catch sees it", async () => {
   const program = FileSystem.readFile("/nope").pipe(
-    Fail.catchTag("FsError", (e: FileSystem.FsError) => Kyoot.succeed(e.code)),
+    Fail.catchTag("FsError", (e: FileSystem.FsError) => e.code),
   );
   assert.equal(Kyoot.runSync(program.pipe(Memory.fs()))[0], "NotFound");
   assert.equal(await runPromise(program.pipe(Node.fs)), "NotFound");
@@ -47,9 +47,21 @@ test("a failure lands at the op, where the program's own catch sees it", async (
 
 test("handlers between the program and the file system see every op", () => {
   const audit = FileSystem.intercept({
-    writeFile: (p, next) => Log.info(`writeFile ${p.path}`).flatMap(() => next(p)),
-    readDir: (p, next) => Log.info(`readDir ${p.path}`).flatMap(() => next(p)),
-    readFile: (p, next) => Log.info(`readFile ${p.path}`).flatMap(() => next(p)),
+    writeFile: (p, next) =>
+      Kyoot.gen(function* () {
+        yield* Log.info(`writeFile ${p.path}`);
+        return yield* next(p);
+      }),
+    readDir: (p, next) =>
+      Kyoot.gen(function* () {
+        yield* Log.info(`readDir ${p.path}`);
+        return yield* next(p);
+      }),
+    readFile: (p, next) =>
+      Kyoot.gen(function* () {
+        yield* Log.info(`readFile ${p.path}`);
+        return yield* next(p);
+      }),
   });
   const dryRun = FileSystem.intercept({
     writeFile: (p) => Log.warn(`skipped ${p.path}`),

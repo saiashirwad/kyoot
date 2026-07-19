@@ -22,7 +22,11 @@ const copyTwice = (from: string, to: string) =>
 
 test("fs effects: Memory.fs handles them in sim, Node.fs handles them live", async () => {
   const slowRead = FileSystem.intercept({
-    readFile: (p, next) => Clock.sleep(2).flatMap(() => next(p)),
+    readFile: (p, next) =>
+      Kyoot.gen(function* () {
+        yield* Clock.sleep(2);
+        return yield* next(p);
+      }),
   });
   const r = Sim.run(copyTwice("/in", "/out").pipe(slowRead, Memory.fs({ "/in": "ab" })), {
     seed: 3,
@@ -43,9 +47,7 @@ test("fs effects: Memory.fs handles them in sim, Node.fs handles them live", asy
 
 test("fs effects: Memory.fs fails with a typed FsError the program catches in sim", () => {
   const readOr = (path: string) =>
-    FileSystem.readFile(path).pipe(
-      Fail.catchAll((e: FileSystem.FsError) => Kyoot.succeed(`${e.code}:${e.path}`)),
-    );
+    FileSystem.readFile(path).pipe(Fail.catchAll((e: FileSystem.FsError) => `${e.code}:${e.path}`));
   const caught = Sim.run(
     Async.all([readOr("/nope"), readOr("/yes")]).pipe(Fail.orThrow, Memory.fs({ "/yes": "data" })),
     { seed: 1 },

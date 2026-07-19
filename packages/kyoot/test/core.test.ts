@@ -367,7 +367,7 @@ test("Clock.intercept caps real sleeps under runPromise", async () => {
 });
 
 test("Emit intercept rewrites values", () => {
-  const double = Emit.intercept<number>()((e, next) => next(e * 2));
+  const double = Emit.intercept((e: number, next) => next(e * 2));
   const program = Kyoot.gen(function* () {
     yield* Emit.value(1);
     yield* Emit.value(2);
@@ -378,7 +378,10 @@ test("Emit intercept rewrites values", () => {
 });
 
 test("Fail.intercept sees a failure on its way out and passes it on", () => {
-  const tap = Fail.intercept<string>()((e, next) => Log.error(e).flatMap(() => next(`${e}!`)));
+  const tap = Fail.intercept(function* (e: string, next) {
+    yield* Log.error(e);
+    return yield* next(`${e}!`);
+  });
   const [r, logs] = Fail.fail("boom").pipe(tap, Fail.run, Log.collect, Kyoot.runSync);
   assert.equal(r.ok, false);
   if (!r.ok) assert.deepEqual(r.cause, { _tag: "Fail", error: "boom!" });
@@ -415,7 +418,7 @@ test("Var intercept validates a set; the failure lands at the set", () => {
 
 test("Resource intercept sees each acquisition and can wrap its open", () => {
   const events: string[] = [];
-  const audit = Resource.intercept()((res, next) => {
+  const audit = Resource.intercept((res, next) => {
     events.push("acquire");
     return next({
       ...res,

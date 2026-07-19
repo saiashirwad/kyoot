@@ -1,10 +1,7 @@
 import { Kyoot } from "kyoot";
-import type { Kyoot as K, Row } from "kyoot";
+import type { BodyRow, BodyValue, Kyoot as K, MergeAll, Row } from "kyoot";
 import type { ToolSchema } from "./model.ts";
 import { jsonSchema, type Schema } from "./schema.ts";
-
-type ReturnValue<R> = R extends K<infer V, any> ? V : R;
-type ReturnRow<R> = R extends K<any, infer S> ? S : {};
 
 export interface Tool<A = any, R = unknown, S extends Row = any> {
   readonly name: string;
@@ -18,14 +15,11 @@ export const Tool = <A, Out>(
   description: string,
   args: Schema<A>,
   run: (args: A) => Out,
-): Tool<A, ReturnValue<Out>, ReturnRow<Out>> => ({
+): Tool<A, BodyValue<Out>, MergeAll<BodyRow<Out>>> => ({
   name,
   description,
   args,
-  run: (a) => {
-    const r = run(a);
-    return (Kyoot.isKyoot(r) ? r : Kyoot.succeed(r)) as K<ReturnValue<Out>, ReturnRow<Out>>;
-  },
+  run: Kyoot.lift(run),
 });
 
 export const schemaOf = (t: Tool): ToolSchema => ({

@@ -172,10 +172,9 @@ test("aroundTool intercepts tool dispatch with typed effects", () => {
   const seen: Request[] = [];
   const program = AI.ask("2+2?", {
     tools: [calc],
-    aroundTool: (call, next) =>
-      Kyoot.gen(function* () {
-        return (yield* Approve(call)) ? yield* next(call.args) : { denied: true };
-      }),
+    *aroundTool(call, next) {
+      return (yield* Approve(call)) ? yield* next(call.args) : { denied: true };
+    },
   }).pipe(
     scripted([call("calc", { expression: "2+2" }), say("done")], seen),
     evaluate,

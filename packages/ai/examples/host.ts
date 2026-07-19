@@ -9,10 +9,9 @@ const forecast = Tool("forecast", "Weather for a city", z.object({ city: z.strin
 
 const agent = AI.ask("Do I need an umbrella in Pune?", {
   tools: [forecast],
-  aroundTool: (call, next) =>
-    Kyoot.gen(function* () {
-      return (yield* Approve(call)) ? yield* next(call.args) : { denied: true };
-    }),
+  *aroundTool(call, next) {
+    return (yield* Approve(call)) ? yield* next(call.args) : { denied: true };
+  },
 }).pipe(Events.discard, Fail.orThrow);
 
 export const host = (modelReplies: Completion[]) => {

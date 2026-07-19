@@ -1,6 +1,6 @@
 import { Kyoot } from "kyoot";
 import * as Fail from "kyoot/fail";
-import type { Kyoot as K, MergeAll, Op } from "kyoot";
+import type { BodyRow, Kyoot as K, MergeAll, Op, Row } from "kyoot";
 import * as Events from "./events.ts";
 import { Model, type Completion, type Message, type Request } from "./model.ts";
 import * as Schema from "./schema.ts";
@@ -36,7 +36,7 @@ export type Requires<T extends Tool, R = unknown> = MergeAll<
       fail: Op<TooManyRounds, never>;
     }
   | (T extends Tool<any, any, infer S> ? Omit<S, "fail"> : never)
-  | (R extends K<any, infer S> ? Omit<S, "fail"> : never)
+  | (BodyRow<R> extends infer S extends Row ? Omit<S, "fail"> : never)
 >;
 
 const show = (e: unknown) => (e instanceof Error ? e.message : JSON.stringify(e));
@@ -49,10 +49,13 @@ const parse = <A>(schema: Schema.Schema<A>, raw: string): { args: A } | { error:
   }
 };
 
-const run = (tool: Tool, args: unknown, around?: ToolInterceptor<any>) => {
+const run = (
+  tool: Tool,
+  args: unknown,
+  around?: (call: ToolInvocation, next: (a: unknown) => K<unknown, {}>) => K<unknown, any>,
+) => {
   const base = (a: unknown) => tool.run(a) as K<unknown, {}>;
-  const out = around ? around({ tool: tool.name, args }, base) : base(args);
-  const ran = Kyoot.isKyoot(out) ? out : Kyoot.succeed(out);
+  const ran = around ? around({ tool: tool.name, args }, base) : base(args);
   return ran
     .map((v) => JSON.stringify(v) ?? "null")
     .pipe(Fail.catchAll((e: unknown) => `error: ${show(e)}`));
@@ -64,6 +67,7 @@ export const loop = <A, T extends Tool = never, R = unknown>(
   schema?: Schema.Schema<A>,
 ): K<readonly [A, Message[]], Requires<T, R>> =>
   Kyoot.gen(function* () {
+    const around = aroundTool && Kyoot.lift(aroundTool);
     if (schema && tools.some((tool) => tool.name === "answer"))
       throw new Error("Tool name answer is reserved for structured output");
     const schemas = tools.map(schemaOf);
@@ -91,7 +95,7 @@ export const loop = <A, T extends Tool = never, R = unknown>(
         const tool = final ? undefined : tools.find((t) => t.name === call.name);
         const args = final ? schema : tool?.args;
         const r = args ? parse(args, call.arguments) : { error: `unknown tool ${call.name}` };
-        const content = "error" in r ? r.error : tool ? yield* run(tool, r.args, aroundTool) : "ok";
+        const content = "error" in r ? r.error : tool ? yield* run(tool, r.args, around) : "ok";
         added.push({ role: "tool", toolCallId: call.id, content });
         yield* Events.emit({ type: "result", call, content });
         if (final && !("error" in r)) return [r.args as A, added] as const;

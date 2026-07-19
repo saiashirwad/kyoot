@@ -489,3 +489,42 @@ test("service handles a group of effects over shared state", () => {
     5,
   );
 });
+
+test("generator callbacks work uniformly in handle, intercept, control, catchAll, and acquire", () => {
+  const Fetch = effect<string, string>()("fetch");
+  const program = Kyoot.gen(function* () {
+    const conn = yield* Resource.acquire(Kyoot.succeed("db"), function* (c) {
+      yield* Log.info(`close:${c}`);
+    });
+    const value = yield* Fetch(conn);
+    if (value === "bad") yield* Fail.fail("boom");
+    return value;
+  });
+
+  const [value, logs] = Kyoot.runSync(
+    program.pipe(
+      Fetch.intercept(function* (url, next) {
+        yield* Log.info(`before:${url}`);
+        const res = yield* next(`${url}!`);
+        yield* Log.info(`after:${res}`);
+        return res;
+      }),
+      Fetch.handle(function* (url) {
+        yield* Log.info(`handle:${url}`);
+        return "bad";
+      }),
+      Fail.catchAll(function* (e: string) {
+        yield* Log.warn(`caught:${e}`);
+        return "recovered";
+      }),
+      Resource.run,
+      Log.collect,
+    ),
+  );
+
+  assert.equal(value, "recovered");
+  assert.deepEqual(
+    logs.map((l) => l.message),
+    ["before:db", "handle:db!", "after:bad", "caught:boom", "close:db"],
+  );
+});

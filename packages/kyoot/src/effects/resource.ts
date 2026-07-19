@@ -3,12 +3,14 @@ import {
   ensuring,
   gen,
   isKyoot,
+  lift,
   makeHandler,
   makeIntercept,
   op,
   unit,
+  type BodyRow,
 } from "../core.ts";
-import type { Kyoot, RowsOf } from "../model.ts";
+import type { Kyoot } from "../model.ts";
 import type { MergeAll, Op, Payload, Row } from "../types.ts";
 
 type Finalizer = () => unknown;
@@ -22,8 +24,8 @@ export interface ResourceOp<O extends Row = {}, C extends Row = {}> {
 export const acquire = <R, S extends Row, C>(
   open: Kyoot<R, S>,
   close: (r: R) => C,
-): Kyoot<R, MergeAll<S | { resource: Op<ResourceOp<S, RowsOf<C>>, unknown> }>> =>
-  op<unknown>()("resource", { open, close }) as never;
+): Kyoot<R, MergeAll<S | { resource: Op<ResourceOp<S, BodyRow<C>>, unknown> }>> =>
+  op<unknown>()("resource", { open, close: lift(close) }) as never;
 
 export const intercept = <O extends Row = {}, C extends Row = {}>() =>
   makeIntercept<"resource", ResourceOp<O, C>, unknown>("resource");

@@ -4,9 +4,9 @@ import { test } from "node:test";
 import { Kyoot } from "kyoot";
 import * as Fail from "kyoot/fail";
 import * as Log from "kyoot/log";
-import { FileSystem, Memory } from "@kyoot/platform";
+import { FileSystem } from "@kyoot/platform";
 import * as Node from "@kyoot/platform/node";
-import { runPromise } from "kyoot/async";
+import * as Async from "kyoot/async";
 
 const plainPosix = (path: string) =>
   posix.isAbsolute(path) && !path.startsWith("//") && !path.includes("\\");
@@ -41,8 +41,8 @@ test("a failure lands at the op, where the program's own catch sees it", async (
   const program = FileSystem.readFile("/nope").pipe(
     Fail.catchTag("FsError", (e: FileSystem.FsError) => e.code),
   );
-  assert.equal(Kyoot.runSync(program.pipe(Memory.fs()))[0], "NotFound");
-  assert.equal(await runPromise(program.pipe(Node.fs)), "NotFound");
+  assert.equal(Kyoot.runSync(program.pipe(FileSystem.memory()))[0], "NotFound");
+  assert.equal(await Async.runPromise(program.pipe(Node.fs)), "NotFound");
 });
 
 test("handlers between the program and the file system see every op", () => {
@@ -74,7 +74,7 @@ test("handlers between the program and the file system see every op", () => {
       audit,
       confine("/work"),
       dryRun,
-      Memory.fs({ "/work/old.txt": "", "/etc/passwd": "root" }),
+      FileSystem.memory({ "/work/old.txt": "", "/etc/passwd": "root" }),
       Log.collect,
       Fail.orThrow,
     ),
@@ -101,7 +101,7 @@ test("confine takes the paths a prefix test lets through", () => {
   const [result] = Kyoot.runSync(
     program.pipe(
       confine("/work"),
-      Memory.fs({
+      FileSystem.memory({
         "/work/old.txt": "kept",
         "/work-other/notes.txt": "sibling",
         "/etc/passwd": "root",
@@ -137,7 +137,7 @@ test("confine checks the destination of a rename, and takes an absolute POSIX ro
   const [result, files] = Kyoot.runSync(
     program.pipe(
       confine("/work"),
-      Memory.fs({ "/work/secret.txt": "shh", "/etc/passwd": "root" }),
+      FileSystem.memory({ "/work/secret.txt": "shh", "/etc/passwd": "root" }),
       Fail.orThrow,
     ),
   );

@@ -13,8 +13,8 @@ const program = Kyoot.gen(function* () {
   return yield* FileSystem.exists("/out.txt");
 });
 
-type Pending = Extract<ReturnType<typeof Kyoot.step<boolean, FileSystem.FsRow>>, { done: false }>;
-type At<K extends keyof FileSystem.FsRow> = Extract<Pending, { key: K }>;
+type Pending = Extract<ReturnType<typeof Kyoot.step<boolean, FileSystem.Row>>, { done: false }>;
+type At<K extends keyof FileSystem.Row> = Extract<Pending, { key: K }>;
 
 export const typeOnly = (
   read: At<"fs/readFile">,

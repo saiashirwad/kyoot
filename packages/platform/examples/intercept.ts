@@ -2,7 +2,7 @@ import { posix } from "node:path";
 import { Kyoot } from "kyoot";
 import * as Fail from "kyoot/fail";
 import * as Log from "kyoot/log";
-import { FileSystem, Memory } from "@kyoot/platform";
+import { FileSystem } from "@kyoot/platform";
 
 const audit = FileSystem.intercept({
   *writeFile(p, next) {
@@ -74,7 +74,7 @@ const [result, files] = Kyoot.runSync(
     audit,
     confine("/work"),
     dryRun,
-    Memory.fs({ "/work/old.txt": "", "/etc/passwd": "root:x:0:0" }),
+    FileSystem.memory({ "/work/old.txt": "", "/etc/passwd": "root:x:0:0" }),
     Log.print,
     Fail.orThrow,
   ),

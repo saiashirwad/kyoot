@@ -6,9 +6,9 @@ import { test } from "node:test";
 import { Kyoot } from "kyoot";
 import * as Fail from "kyoot/fail";
 import type { Op } from "kyoot";
-import { FileSystem, Memory } from "@kyoot/platform";
+import { FileSystem } from "@kyoot/platform";
 import * as Node from "@kyoot/platform/node";
-import { runPromise } from "kyoot/async";
+import * as Async from "kyoot/async";
 
 const scenario = (root: string) =>
   Kyoot.gen(function* () {
@@ -33,7 +33,7 @@ const expected = {
 };
 
 test("the same program runs against the in-memory file system", () => {
-  const [result, files] = Kyoot.runSync(scenario("/tmp").pipe(Memory.fs(), Fail.orThrow));
+  const [result, files] = Kyoot.runSync(scenario("/tmp").pipe(FileSystem.memory(), Fail.orThrow));
   assert.deepEqual(result, expected);
   assert.deepEqual(files, { "/tmp/a/hi.txt": "hello world" });
 });
@@ -41,7 +41,7 @@ test("the same program runs against the in-memory file system", () => {
 test("and against the real one", async () => {
   const root = await fsp.mkdtemp(join(tmpdir(), "kyoot-"));
   try {
-    const result = await runPromise(scenario(root).pipe(Node.fs, Fail.orThrow));
+    const result = await Async.runPromise(scenario(root).pipe(Node.fs, Fail.orThrow));
     assert.deepEqual(result, expected);
     assert.equal(await fsp.readFile(`${root}/a/hi.txt`, "utf8"), "hello world");
   } finally {
@@ -51,8 +51,8 @@ test("and against the real one", async () => {
 
 const seed = { "/d/inner.txt": "1", "/f.txt": "x" };
 
-const code = (k: Kyoot<unknown, FileSystem.FsRow & { fail: Op<FileSystem.FsError, never> }>) => {
-  const r = Kyoot.runSync(k.pipe(Memory.fs(seed), Fail.run));
+const code = (k: Kyoot<unknown, FileSystem.Row & { fail: Op<FileSystem.FsError, never> }>) => {
+  const r = Kyoot.runSync(k.pipe(FileSystem.memory(seed), Fail.run));
   return r.ok ? "ok" : r.cause._tag === "Fail" ? r.cause.error.code : "defect";
 };
 
@@ -70,14 +70,17 @@ test("memory: errors carry codes", () => {
 
 test("memory: recursive mkdir does not replace a file", () => {
   const r = Kyoot.runSync(
-    FileSystem.mkdir("/file", { recursive: true }).pipe(Memory.fs({ "/file": "x" }), Fail.run),
+    FileSystem.mkdir("/file", { recursive: true }).pipe(
+      FileSystem.memory({ "/file": "x" }),
+      Fail.run,
+    ),
   );
   assert.ok(!r.ok && r.cause._tag === "Fail");
   assert.equal(r.cause.error.code, "AlreadyExists");
 });
 
 test("node: errors carry codes", async () => {
-  const r = await runPromise(FileSystem.readFile("/nope/nope").pipe(Node.fs, Fail.run));
+  const r = await Async.runPromise(FileSystem.readFile("/nope/nope").pipe(Node.fs, Fail.run));
   assert.ok(!r.ok && r.cause._tag === "Fail");
   assert.equal(r.cause.error.code, "NotFound");
   assert.equal(r.cause.error.op, "readFile");
@@ -87,7 +90,9 @@ test("node: exists returns false when a path component is not a directory", asyn
   const root = await fsp.mkdtemp(join(tmpdir(), "kyoot-"));
   try {
     await fsp.writeFile(`${root}/file`, "x");
-    const r = await runPromise(FileSystem.exists(`${root}/file/child`).pipe(Node.fs, Fail.orThrow));
+    const r = await Async.runPromise(
+      FileSystem.exists(`${root}/file/child`).pipe(Node.fs, Fail.orThrow),
+    );
     assert.equal(r, false);
   } finally {
     await fsp.rm(root, { recursive: true });
@@ -98,7 +103,7 @@ for (const destination of ["/d/sub/moved", "/d/sub/../sub/moved"]) {
   test(`memory: rename refuses a directory descendant ${destination}`, () => {
     const initial = { "/d/sub/x": "child", "/d/y": "parent" };
     const [result, files] = Kyoot.runSync(
-      FileSystem.rename("/d", destination).pipe(Fail.run, Memory.fs(initial)),
+      FileSystem.rename("/d", destination).pipe(Fail.run, FileSystem.memory(initial)),
     );
     assert.ok(!result.ok && result.cause._tag === "Fail");
     assert.deepEqual(files, initial);
@@ -112,7 +117,7 @@ for (const [name, initial] of [
 ] as const) {
   test(`memory: rename refuses ${name}`, () => {
     const [result, files] = Kyoot.runSync(
-      FileSystem.rename("/source", "/destination").pipe(Fail.run, Memory.fs(initial)),
+      FileSystem.rename("/source", "/destination").pipe(Fail.run, FileSystem.memory(initial)),
     );
     assert.ok(!result.ok && result.cause._tag === "Fail");
     assert.deepEqual(files, initial);
@@ -125,7 +130,7 @@ test("memory: rename to the same path is a no-op", () => {
     Kyoot.gen(function* () {
       yield* FileSystem.rename("/d", "/d/.");
       yield* FileSystem.rename("/d/x", "/d/../d/x");
-    }).pipe(Fail.orThrow, Memory.fs(initial)),
+    }).pipe(Fail.orThrow, FileSystem.memory(initial)),
   );
   assert.deepEqual(files, initial);
 });
@@ -136,7 +141,7 @@ test("memory: rename replaces an empty directory and a file", () => {
       yield* FileSystem.mkdir("/empty");
       yield* FileSystem.rename("/dir", "/empty");
       yield* FileSystem.rename("/a", "/b");
-    }).pipe(Fail.orThrow, Memory.fs({ "/dir/x": "1", "/a": "new", "/b": "old" })),
+    }).pipe(Fail.orThrow, FileSystem.memory({ "/dir/x": "1", "/a": "new", "/b": "old" })),
   );
   assert.deepEqual(files, { "/empty/x": "1", "/b": "new" });
 });

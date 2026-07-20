@@ -1,5 +1,4 @@
-import { effect } from "kyoot";
-import type { Op as RowOp } from "kyoot";
+import { effect, type Op } from "kyoot";
 
 export interface Options {
   readonly cwd?: string;
@@ -7,7 +6,7 @@ export interface Options {
   readonly stdin?: string;
 }
 
-export interface Op extends Options {
+export interface Request extends Options {
   readonly command: string;
   readonly args: readonly string[];
 }
@@ -28,9 +27,9 @@ export class CommandError {
   }
 }
 
-export type CommandRow = { command: RowOp<Op, Output> };
+export type Row = { command: Op<Request, Output> };
 
-const command = effect<Op, Output, { fail: RowOp<CommandError, never> }>()("command");
+const command = effect<Request, Output, { fail: Op<CommandError, never> }>()("command");
 
 export const handle = command.handle;
 

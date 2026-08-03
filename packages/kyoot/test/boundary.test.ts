@@ -26,9 +26,17 @@ const reachable = (entry: string) => {
 test("the core entry point reaches only the slim top-level files and no package", () => {
   const core = reachable(resolve(src, "index.ts"));
   const files = [...core.keys()].map((file) => relative(src, file));
-  assert.ok(
-    files.includes("machine.ts") && files.includes("step.ts") && files.includes("session.ts"),
-  );
+  assert.deepEqual([...files].sort(), [
+    "clock.ts",
+    "core.ts",
+    "fail.ts",
+    "index.ts",
+    "kernel.ts",
+    "machine.ts",
+    "random.ts",
+    "session.ts",
+    "step.ts",
+  ]);
   assert.deepEqual(
     files.filter(
       (file) =>

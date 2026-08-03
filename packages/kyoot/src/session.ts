@@ -1,6 +1,6 @@
+import { FAIL_ID, type AnyKyoot, type OnOp } from "./core.ts";
+import { Result } from "./fail.ts";
 import { Machine, type Outcome } from "./machine.ts";
-import { FAIL_ID, type AnyKyoot, type OnOp } from "./model.ts";
-import { Result } from "./result.ts";
 
 export type Answer =
   | { readonly kind: "resume"; readonly value: unknown }

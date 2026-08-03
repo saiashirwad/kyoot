@@ -1,6 +1,147 @@
-import { FAIL_ID, registerName } from "./model.ts";
-import type { AnyKyoot, Body, BodyRow, BodyValue, Kyoot, OnOp, RowsOf } from "./model.ts";
-import type { AnswerOf, AnyOp, NameOf, Op, OpId, PayloadOf, Row, TokenOf } from "./types.ts";
+export interface Op<Id, out P, in A> {
+  readonly _id: Id;
+  readonly payload: P;
+  readonly resume: (answer: A) => void;
+}
+
+/**
+ * Structural supertype for "is an op". NB: `Op<any, any, any>` does NOT work
+ * here: with `in A` variance, Op<Id, E, never> is not assignable to it.
+ */
+export interface AnyOp {
+  readonly _id: unknown;
+  readonly payload: unknown;
+  readonly resume: (answer: never) => void;
+}
+
+/** Row = union of op types. Empty program has row `never`. */
+export type Row = AnyOp;
+export type RowU = Row;
+
+/** Effect identity: the unique token plus the display-name literal. */
+export type OpId<Token, Name extends string> = {
+  readonly _id: Token;
+  readonly _name: Name;
+};
+
+export type TokenOf<O> = O extends { readonly _id: { readonly _id: infer T } }
+  ? T
+  : O extends { readonly _id: infer T }
+    ? T
+    : never;
+
+export type NameOf<O> = O extends { readonly _id: { readonly _name: infer N } }
+  ? N
+  : O extends { readonly _name: infer N }
+    ? N
+    : string;
+
+export type PayloadOf<O> = O extends { readonly payload: infer P } ? P : never;
+
+export type AnswerOf<O> = O extends { readonly resume: (answer: infer A) => void } ? A : never;
+
+type Unhandled<S> = { readonly "unhandled effects": S };
+
+export type OnlyU<S> = [S] extends [never] ? unknown : Unhandled<S>;
+
+export type OnlySubset<S, Allow> = [Exclude<S, Allow>] extends [never]
+  ? unknown
+  : Unhandled<Exclude<S, Allow>>;
+
+const effectNames = new Map<PropertyKey, string>();
+
+export const registerName = (key: PropertyKey, name: string): void => {
+  effectNames.set(key, name);
+};
+
+export const registeredName = (key: PropertyKey): string | undefined => effectNames.get(key);
+
+/** Display name for an op key: the registered name, else the key itself/description. */
+export const nameOfKey = (key: PropertyKey): string =>
+  typeof key === "string"
+    ? key
+    : (effectNames.get(key) ??
+      (typeof key === "symbol" && key.description !== undefined ? key.description : String(key)));
+
+export const FAIL_KEY = "fail" as const;
+export const FAIL_ID = Symbol("fail");
+registerName(FAIL_ID, FAIL_KEY);
+
+export type AnyKyoot = Kyoot<any, any>;
+
+export type RuntimeResume = ((value: any) => AnyKyoot) & {
+  with: (program: AnyKyoot) => AnyKyoot;
+};
+
+export type OnOp = ((payload: any, resume: RuntimeResume, past: number) => AnyKyoot) & {
+  local?: boolean;
+  atomic?: boolean;
+};
+
+interface Pipeable {
+  pipe<A>(this: A): A;
+  pipe<A, B>(this: A, ab: (a: A) => B): B;
+  pipe<A, B, C>(this: A, ab: (a: A) => B, bc: (b: B) => C): C;
+  pipe<A, B, C, D>(this: A, ab: (a: A) => B, bc: (b: B) => C, cd: (c: C) => D): D;
+  pipe<A, B, C, D, E>(
+    this: A,
+    ab: (a: A) => B,
+    bc: (b: B) => C,
+    cd: (c: C) => D,
+    de: (d: D) => E,
+  ): E;
+  pipe<A, B, C, D, E, F>(
+    this: A,
+    ab: (a: A) => B,
+    bc: (b: B) => C,
+    cd: (c: C) => D,
+    de: (d: D) => E,
+    ef: (e: E) => F,
+  ): F;
+  pipe<A, B, C, D, E, F, G>(
+    this: A,
+    ab: (a: A) => B,
+    bc: (b: B) => C,
+    cd: (c: C) => D,
+    de: (d: D) => E,
+    ef: (e: E) => F,
+    fg: (f: F) => G,
+  ): G;
+  pipe<A, B, C, D, E, F, G, H>(
+    this: A,
+    ab: (a: A) => B,
+    bc: (b: B) => C,
+    cd: (c: C) => D,
+    de: (d: D) => E,
+    ef: (e: E) => F,
+    fg: (f: F) => G,
+    gh: (g: G) => H,
+  ): H;
+}
+
+export interface Kyoot<A, S extends Row = never> extends Pipeable {
+  // Covariant phantom: a contravariant `(s: S) => void` breaks widening
+  // from the empty row `never` to a wider row.
+  readonly _?: () => S;
+
+  map<B>(f: (a: A) => B): Kyoot<B, S>;
+
+  flatMap<B, S2 extends Row>(f: (a: A) => Kyoot<B, S2>): Kyoot<B, S | S2>;
+
+  [Symbol.iterator](): Iterator<Kyoot<unknown, S>, A, unknown>;
+}
+
+export type RowsOf<R> = R extends Kyoot<any, infer S> ? S : never;
+
+export type ValueOf<R> = R extends Kyoot<infer A, any> ? A : never;
+
+export type Body<A = unknown> = A | Kyoot<A, any> | Generator<AnyKyoot, A, any>;
+
+export type BodyValue<R> =
+  R extends Kyoot<infer V, any> ? V : R extends Generator<any, infer V, any> ? V : R;
+
+export type BodyRow<R> =
+  R extends Kyoot<any, infer S> ? S : R extends Generator<infer Y, any, any> ? RowsOf<Y> : never;
 
 type RuntimeNode =
   | { readonly _tag: "pure"; readonly a: unknown }

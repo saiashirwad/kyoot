@@ -1,5 +1,4 @@
-import { effect } from "./core.ts";
-import type { Op, OpId } from "./types.ts";
+import { effect, type Op, type OpId } from "./core.ts";
 
 export const SLEEP_ID = Symbol("clock/sleep");
 export const NOW_ID = Symbol("clock/now");
@@ -13,3 +12,5 @@ const nowOp = effect<void, number>()(NOW_ID, "clock/now");
 
 export const sleep = sleepOp;
 export const now = nowOp();
+
+export const Clock = { sleep, now };

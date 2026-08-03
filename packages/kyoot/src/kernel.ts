@@ -1,10 +1,21 @@
 import { sleep, type NowOp, type SleepOp } from "./clock.ts";
-import { gen, makeOp, succeed } from "./core.ts";
+import {
+  FAIL_ID,
+  gen,
+  makeOp,
+  registerName,
+  succeed,
+  type AnyKyoot,
+  type AnyOp,
+  type Kyoot,
+  type Op,
+  type OpId,
+  type Row,
+} from "./core.ts";
 import * as Fail from "./fail.ts";
-import type { Err, FailPayload, FailRow, Result } from "./fail.ts";
-import { FAIL_ID, registerName } from "./model.ts";
-import type { AnyKyoot, Kyoot } from "./model.ts";
-import type { AnyOp, Op, OpId, Row } from "./types.ts";
+import type { Exit, FailPayload, FailRow, Interrupted, Result } from "./fail.ts";
+
+export type { Exit, Interrupted };
 
 export interface Fiber<A, E = never> {
   readonly id: number;
@@ -12,10 +23,6 @@ export interface Fiber<A, E = never> {
   readonly _A?: A;
   readonly _E?: E;
 }
-
-export type Interrupted = { readonly _tag: "Interrupted" };
-
-export type Exit<E, A> = Result<E, A> | Err<Interrupted>;
 
 export interface ForkRequest {
   readonly program: Kyoot<unknown, any>;
@@ -40,7 +47,7 @@ export type ForkOp = Op<OpId<typeof FORK_ID, "fiber/fork">, ForkRequest, Fiber<u
 export type JoinOp = Op<
   OpId<typeof JOIN_ID, "fiber/join">,
   Fiber<unknown, unknown>,
-  Exit<unknown, unknown>
+  Exit<unknown, unknown, Interrupted>
 >;
 export type InterruptOp = Op<
   OpId<typeof INTERRUPT_ID, "fiber/interrupt">,
@@ -71,15 +78,17 @@ export function fork<A, S extends Row>(
   }) as never;
 }
 
-export const wait = <A, E>(fiber: Fiber<A, E>): Kyoot<Exit<E, A>, JoinOp> =>
-  perform<Exit<E, A>, JoinOp>(JOIN_ID, fiber);
+export const wait = <A, E>(fiber: Fiber<A, E>): Kyoot<Exit<E, A, Interrupted>, JoinOp> =>
+  perform<Exit<E, A, Interrupted>, JoinOp>(JOIN_ID, fiber);
 
 export const interrupt = (fiber: Fiber<unknown, unknown>) =>
   perform<void, InterruptOp>(INTERRUPT_ID, fiber);
 
 const interruptSelf = perform<never, InterruptOp>(INTERRUPT_ID, undefined);
 
-export const fromExit = <E, A>(exit: Exit<E, A>): Kyoot<A, FailRow<E> | InterruptOp> => {
+export const fromExit = <E, A>(
+  exit: Exit<E, A, Interrupted>,
+): Kyoot<A, FailRow<E> | InterruptOp> => {
   if (exit.ok) return succeed(exit.value);
   switch (exit.cause._tag) {
     case "Fail":
@@ -108,6 +117,18 @@ type Outcome = Result<unknown, unknown>;
 
 const caught = (k: AnyKyoot) => Fail.run(k) as Kyoot<Outcome, never>;
 
+const stopAll = (fibers: ReadonlyArray<Fiber<unknown, unknown>>, except?: number) =>
+  gen(function* () {
+    for (const [j, f] of fibers.entries()) if (j !== except) yield* interrupt(f);
+  });
+
+const awaitAll = (fibers: ReadonlyArray<Fiber<unknown, unknown>>) =>
+  gen(function* () {
+    const exits: Array<Exit<unknown, unknown, Interrupted>> = [];
+    for (const f of fibers) exits.push(yield* wait(f));
+    return exits;
+  });
+
 const first = (
   programs: ReadonlyArray<AnyKyoot>,
   names: ReadonlyArray<string | undefined> | undefined,
@@ -115,19 +136,19 @@ const first = (
   gen(function* () {
     let winner: Outcome | undefined;
     const fibers: Fiber<unknown, unknown>[] = [];
-    const settle = (i: number) => (r: Outcome) =>
-      gen(function* () {
-        if (winner !== undefined) return;
-        winner = r;
-        for (const [j, f] of fibers.entries()) if (j !== i) yield* interrupt(f);
-      });
     for (const [i, program] of programs.entries()) {
       if (winner !== undefined) break;
-      const body = caught(program).flatMap(settle(i));
+      const body = caught(program).flatMap((r) =>
+        gen(function* () {
+          if (winner !== undefined) return;
+          winner = r;
+          yield* stopAll(fibers, i);
+        }),
+      );
       fibers.push(yield* fork(body, { name: names?.[i] }));
     }
-    if (winner !== undefined) for (const f of fibers) yield* interrupt(f);
-    for (const f of fibers) yield* wait(f);
+    if (winner !== undefined) yield* stopAll(fibers);
+    yield* awaitAll(fibers);
     if (winner === undefined) return yield* interruptSelf;
     return yield* Fail.fromResult(winner);
   });
@@ -168,17 +189,20 @@ export function all<A, S extends Row = never>(
           }
           if (stopped !== undefined) return;
           stopped = r;
-          for (const [j, f] of fibers.entries()) if (j !== w) yield* interrupt(f);
+          yield* stopAll(fibers, w);
         }
       });
     for (let w = 0; w < workers && stopped === undefined; w++) {
-      fibers.push(yield* fork(worker(w), { name: options.names?.[w] }));
+      fibers.push(
+        yield* fork(worker(w), {
+          name: workers < n ? `${options.names?.[0] ?? "all"}.w${w}` : options.names?.[w],
+        }),
+      );
     }
-    if (stopped !== undefined) for (const f of fibers) yield* interrupt(f);
-    let interrupted = false;
-    for (const f of fibers) interrupted = !(yield* wait(f)).ok || interrupted;
+    if (stopped !== undefined) yield* stopAll(fibers);
+    const exits = yield* awaitAll(fibers);
     if (stopped !== undefined) return yield* Fail.fromResult(stopped);
-    if (interrupted) return yield* interruptSelf;
+    if (exits.some((e) => !e.ok)) return yield* interruptSelf;
     return values;
   }) as never;
 }
@@ -194,3 +218,5 @@ export function timeout<A, S extends Row>(
   const { name } = options;
   return first([program, timer], name === undefined ? undefined : [name, `${name}.timer`]) as never;
 }
+
+export const Fiber = { fork, join, wait, interrupt, yieldNow, all, race, timeout };

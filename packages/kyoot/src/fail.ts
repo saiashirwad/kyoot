@@ -1,12 +1,42 @@
-import { catchDefect, makeHandler, makeIntercept, makeOp, succeed } from "./core.ts";
+import {
+  catchDefect,
+  FAIL_ID,
+  FAIL_KEY,
+  makeHandler,
+  makeIntercept,
+  makeOp,
+  succeed,
+  type AnyKyoot,
+  type Kyoot,
+  type OnOp,
+  type Op,
+  type OpId,
+  type PayloadOf,
+  type Row,
+} from "./core.ts";
 import { sleep, type SleepOp } from "./clock.ts";
-import { FAIL_ID, FAIL_KEY } from "./model.ts";
-import type { AnyKyoot, Kyoot, OnOp } from "./model.ts";
-import type { Op, OpId, PayloadOf, Row } from "./types.ts";
-import { Result } from "./result.ts";
 
-export { Result } from "./result.ts";
-export type { Cause, DefectCause, Err, FailCause, Ok } from "./result.ts";
+export type FailCause<E> = { readonly _tag: "Fail"; readonly error: E };
+export type DefectCause = { readonly _tag: "Defect"; readonly defect: unknown };
+export type Interrupted = { readonly _tag: "Interrupted" };
+export type Cause<E, X = never> = FailCause<E> | DefectCause | X;
+
+export type Ok<A> = { readonly ok: true; readonly value: A };
+export type Err<C> = { readonly ok: false; readonly cause: C };
+export type Exit<E, A, X = never> = Ok<A> | Err<Cause<E, X>>;
+export type Result<E, A> = Exit<E, A>;
+
+export const Result = {
+  ok<A>(value: A): Ok<A> {
+    return { ok: true, value };
+  },
+  fail<E>(error: E): Err<FailCause<E>> {
+    return { ok: false, cause: { _tag: "Fail", error } };
+  },
+  defect(defect: unknown): Err<DefectCause> {
+    return { ok: false, cause: { _tag: "Defect", defect } };
+  },
+};
 
 export type FailOp<E> = Op<OpId<typeof FAIL_ID, typeof FAIL_KEY>, E, never>;
 export type FailRow<E> = [E] extends [never] ? never : FailOp<E>;
@@ -42,7 +72,7 @@ const handleFail = <A, S extends Row, B, S2 extends Row>(
 
 export const run = <A, S extends Row>(
   k: Kyoot<A, S>,
-): Kyoot<Result<FailPayload<S>, A>, WithoutFail<S>> =>
+): Kyoot<Exit<FailPayload<S>, A>, WithoutFail<S>> =>
   handleFail(k.map(Result.ok), (e) => succeed(Result.fail(e))).pipe(
     catchDefect((d) => succeed(Result.defect(d))),
   ) as never;

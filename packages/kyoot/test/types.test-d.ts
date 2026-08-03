@@ -8,6 +8,7 @@ import {
   FAIL_ID,
   type Exit,
   type FailOp,
+  type Interrupted,
   type ForkOp,
   type InterruptOp,
   type JoinOp,
@@ -279,7 +280,10 @@ const needyJoin = Fiber.join(needy);
 type _joinRow = Expect<Equal<RowsOf<typeof needyJoin>, JoinOp | InterruptOp | FailOp<FetchFailed>>>;
 type _joinValue = Expect<Equal<ValueOf<typeof needyJoin>, number>>;
 type _awaitValue = Expect<
-  Equal<ValueOf<ReturnType<typeof Fiber.wait<number, FetchFailed>>>, Exit<FetchFailed, number>>
+  Equal<
+    ValueOf<ReturnType<typeof Fiber.wait<number, FetchFailed>>>,
+    Exit<FetchFailed, number, Interrupted>
+  >
 >;
 
 declare const pure: ValueOf<typeof forked>;

@@ -1,7 +1,16 @@
-import { nameOfKey } from "./model.ts";
-import type { AnyKyoot, Kyoot } from "./model.ts";
+import {
+  nameOfKey,
+  type AnswerOf,
+  type AnyKyoot,
+  type AnyOp,
+  type Kyoot,
+  type NameOf,
+  type OnlyU,
+  type PayloadOf,
+  type Row,
+  type TokenOf,
+} from "./core.ts";
 import { openSession, type Answer as SessionAnswer, type Session, type Turn } from "./session.ts";
-import type { AnswerOf, AnyOp, NameOf, OnlyU, PayloadOf, Row, TokenOf } from "./types.ts";
 
 export interface Done<A> {
   readonly done: true;

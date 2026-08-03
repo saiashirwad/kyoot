@@ -1,11 +1,18 @@
 import { NOW_ID, SLEEP_ID, type NowOp, type SleepOp } from "../clock.ts";
-import type { Err, FailPayload, FailRow } from "../fail.ts";
+import {
+  FAIL_ID,
+  nameOfKey,
+  type AnyKyoot,
+  type Kyoot,
+  type OnlySubset,
+  type Row,
+} from "../core.ts";
+import type { Exit, FailPayload, FailRow, Interrupted } from "../fail.ts";
 import {
   FORK_ID,
   INTERRUPT_ID,
   JOIN_ID,
   YIELD_ID,
-  type Exit,
   type Fiber,
   type ForkOp,
   type ForkRequest,
@@ -14,18 +21,16 @@ import {
   type YieldOp,
 } from "../kernel.ts";
 import { wrapHandlers } from "../machine.ts";
-import { FAIL_ID, nameOfKey, type AnyKyoot, type Kyoot } from "../model.ts";
 import { RANDOM_ID, type RandomOp } from "../random.ts";
 import { openSession, type Answer, type Session, type Turn } from "../session.ts";
 import { show as jsonShow } from "../show.ts";
-import type { OnlySubset, Row } from "../types.ts";
 import { prng, random, type Strategy } from "./strategy.ts";
 
 export type Stuck =
   | { readonly _tag: "Deadlock"; readonly blocked: ReadonlyArray<string> }
   | { readonly _tag: "StepLimit"; readonly steps: number };
 
-export type SimExit<E, A> = Exit<E, A> | Err<Stuck>;
+export type SimExit<E, A> = Exit<E, A, Interrupted | Stuck>;
 
 export interface TraceEvent {
   readonly time: number;
@@ -86,7 +91,7 @@ type Status = "runnable" | "running" | "sleeping" | "joining" | "draining" | "do
 
 interface FiberState {
   readonly handle: Fiber<unknown, unknown>;
-  readonly session: Session<Exit<unknown, unknown>>;
+  readonly session: Session<Exit<unknown, unknown, Interrupted>>;
   readonly parent: FiberState | undefined;
   readonly children: Set<FiberState>;
   readonly joiners: Array<{ readonly fiber: FiberState; readonly answer: "exit" | "void" }>;
@@ -95,10 +100,10 @@ interface FiberState {
   interrupting: boolean;
   until: number;
   waitingOn: FiberState | undefined;
-  exit: Exit<unknown, unknown> | undefined;
+  exit: Exit<unknown, unknown, Interrupted> | undefined;
 }
 
-const INTERRUPTED: Exit<never, never> = { ok: false, cause: { _tag: "Interrupted" } };
+const INTERRUPTED: Exit<never, never, Interrupted> = { ok: false, cause: { _tag: "Interrupted" } };
 
 export function run<A, S extends Row>(
   program: SimProgram<A, S>,
@@ -132,7 +137,7 @@ function simulate<A, S extends Row>(
     const session = openSession(prog, {
       preempt: true,
       collectExit: true,
-    }) as Session<Exit<unknown, unknown>>;
+    }) as Session<Exit<unknown, unknown, Interrupted>>;
     const f: FiberState = {
       handle: { id, name: name ?? (parent === undefined ? "main" : `#${id}`) },
       session,
@@ -173,7 +178,7 @@ function simulate<A, S extends Row>(
     if (parent.status === "draining" && parent.children.size === 0) complete(parent);
   };
 
-  const finish = (f: FiberState, exit: Exit<unknown, unknown>) => {
+  const finish = (f: FiberState, exit: Exit<unknown, unknown, Interrupted>) => {
     f.exit = f.interrupting ? INTERRUPTED : exit;
     if (f.children.size === 0) return complete(f);
     f.status = "draining";
@@ -269,7 +274,7 @@ function simulate<A, S extends Row>(
   const advance = (f: FiberState) => {
     f.status = "running";
     const next = f.next;
-    let t: Turn<Exit<unknown, unknown>>;
+    let t: Turn<Exit<unknown, unknown, Interrupted>>;
     try {
       t = next.kind === "start" ? f.session.start() : f.session.turn(next);
     } catch (defect) {

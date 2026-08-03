@@ -1,9 +1,19 @@
-import { nameOfKey, registeredName } from "./model.ts";
-import type { AnyKyoot, Kyoot, OnOp } from "./model.ts";
+import {
+  nameOfKey,
+  registeredName,
+  type AnswerOf,
+  type AnyKyoot,
+  type AnyOp,
+  type Kyoot,
+  type NameOf,
+  type OnOp,
+  type PayloadOf,
+  type Row,
+  type TokenOf,
+} from "./core.ts";
 import { openSession, type Answer as SessionAnswer, type Session, type Turn } from "./session.ts";
 import { show } from "./show.ts";
 import { toStep, type Done } from "./step.ts";
-import type { AnswerOf, AnyOp, NameOf, PayloadOf, Row, TokenOf } from "./types.ts";
 
 /**
  * Entries are keyed by display name (via the token registry at record time).

@@ -1,5 +1,5 @@
 import { KyootImpl, makeHandler, node, raise, succeed, unit } from "./core.ts";
-import type { AnyKyoot, OnOp, RuntimeResume } from "./model.ts";
+import type { AnyKyoot, OnOp, RuntimeResume } from "./core.ts";
 
 export type Outcome = "done" | "suspended" | "yielded" | "preempt";
 

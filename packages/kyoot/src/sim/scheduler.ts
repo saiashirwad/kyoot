@@ -1,8 +1,9 @@
-import * as Fail from "../fail.ts";
 import type { Err } from "../fail.ts";
 import type { ConcurrencyKey, Exit, Fiber, ForkRequest } from "../kernel.ts";
-import { Machine, wrapHandlers, type Outcome } from "../machine.ts";
+import { wrapHandlers } from "../machine.ts";
 import type { AnyKyoot, Kyoot } from "../model.ts";
+import { openSession, type Answer, type Session, type Turn } from "../session.ts";
+import { show as jsonShow } from "../show.ts";
 import type { Only, Payload, Row } from "../types.ts";
 import { prng, random, type Strategy } from "./strategy.ts";
 
@@ -48,24 +49,16 @@ export interface SimResult<A, E> {
 
 export type FailOf<S> = Payload<S, "fail">;
 
-type Next =
-  | { readonly kind: "start" }
-  | { readonly kind: "continue" }
-  | { readonly kind: "resume"; readonly value: unknown }
-  | { readonly kind: "raise"; readonly error: unknown }
-  | { readonly kind: "cancel" };
-
 type Status = "runnable" | "running" | "sleeping" | "joining" | "draining" | "done";
 
 interface FiberState {
   readonly handle: Fiber<unknown, unknown>;
-  readonly machine: Machine;
-  readonly program: AnyKyoot;
+  readonly session: Session<Exit<unknown, unknown>>;
   readonly parent: FiberState | undefined;
   readonly children: Set<FiberState>;
   readonly joiners: Array<{ readonly fiber: FiberState; readonly answer: "exit" | "void" }>;
   status: Status;
-  next: Next;
+  next: Answer | { readonly kind: "start" };
   interrupting: boolean;
   until: number;
   waitingOn: FiberState | undefined;
@@ -103,12 +96,13 @@ function simulate<A, S extends Row>(
 
   const spawn = (prog: AnyKyoot, parent?: FiberState, name?: string) => {
     const id = fibers.length;
-    const machine = new Machine();
-    machine.preempt = true;
+    const session = openSession(prog, {
+      preempt: true,
+      collectExit: true,
+    }) as Session<Exit<unknown, unknown>>;
     const f: FiberState = {
       handle: { id, name: name ?? (parent === undefined ? "main" : `#${id}`) },
-      machine,
-      program: prog,
+      session,
       parent,
       children: new Set(),
       joiners: [],
@@ -125,7 +119,7 @@ function simulate<A, S extends Row>(
     return f;
   };
 
-  const schedule = (f: FiberState, next: Next) => {
+  const schedule = (f: FiberState, next: Answer | { readonly kind: "start" }) => {
     f.next = next;
     f.status = "runnable";
     f.waitingOn = undefined;
@@ -196,7 +190,7 @@ function simulate<A, S extends Row>(
     switch (key) {
       case "fiber/fork": {
         const req = payload as ForkRequest;
-        const child = spawn(wrapHandlers(req.program, f.machine.snapshotHandlers()), f, req.name);
+        const child = spawn(wrapHandlers(req.program, f.session.handlers()), f, req.name);
         log(f, `fork ${child.handle.name}`);
         return schedule(f, { kind: "resume", value: child.handle });
       }
@@ -240,35 +234,19 @@ function simulate<A, S extends Row>(
   const advance = (f: FiberState) => {
     f.status = "running";
     const next = f.next;
-    const m = f.machine;
-    let outcome: Outcome;
+    let t: Turn<Exit<unknown, unknown>>;
     try {
-      switch (next.kind) {
-        case "start":
-          outcome = m.start(Fail.run(f.program as Kyoot<unknown, Row>));
-          break;
-        case "continue":
-          outcome = m.continue();
-          break;
-        case "resume":
-          outcome = m.resume(next.value);
-          break;
-        case "raise":
-          outcome = m.raise(next.error);
-          break;
-        case "cancel":
-          outcome = m.cancel();
-          break;
-      }
+      t = next.kind === "start" ? f.session.start() : f.session.turn(next);
     } catch (defect) {
       return finish(f, { ok: false, cause: { _tag: "Defect", defect } });
     }
-    if (outcome === "done") return finish(f, m.value as Exit<unknown, unknown>);
-    if (outcome === "preempt") {
-      log(f, `${String(m.key)}${showPayload(m.payload)}`);
+    if (t.outcome === "done") return finish(f, t.value);
+    if (t.outcome === "preempted") {
+      log(f, `${String(t.key)}${t.payload === undefined ? "" : ` ${show(t.payload)}`}`);
       return schedule(f, { kind: "continue" });
     }
-    answer(f, String(m.key), m.payload);
+    if (t.outcome === "yielded") return schedule(f, { kind: "continue" });
+    answer(f, String(t.key), t.payload);
   };
 
   const main = spawn(program as AnyKyoot);
@@ -288,7 +266,15 @@ function simulate<A, S extends Row>(
     if (runnable.length === 0) {
       const sleepers = fibers.filter((f) => f.status === "sleeping");
       if (sleepers.length === 0) {
-        const blocked = fibers.filter((f) => f.status !== "done").map(describe);
+        const blocked = fibers
+          .filter((f) => f.status !== "done")
+          .map((f) =>
+            f.status === "joining"
+              ? `${f.handle.name} waits for ${f.waitingOn!.handle.name}`
+              : f.status === "draining"
+                ? `${f.handle.name} waits for its children ${[...f.children].map((c) => c.handle.name).join(", ")}`
+                : `${f.handle.name} is ${f.status}`,
+          );
         return result({ ok: false, cause: { _tag: "Deadlock", blocked } });
       }
       now = Math.min(...sleepers.map((f) => f.until));
@@ -309,18 +295,6 @@ function simulate<A, S extends Row>(
   return result(main.exit!);
 }
 
-const describe = (f: FiberState): string => {
-  const name = f.handle.name;
-  switch (f.status) {
-    case "joining":
-      return `${name} waits for ${f.waitingOn!.handle.name}`;
-    case "draining":
-      return `${name} waits for its children ${[...f.children].map((c) => c.handle.name).join(", ")}`;
-    default:
-      return `${name} is ${f.status}`;
-  }
-};
-
 export const showTime = (ms: number): string => {
   if (ms < 1_000) return `${ms}ms`;
   if (ms < 60_000) return `${+(ms / 1_000).toFixed(3)}s`;
@@ -337,11 +311,9 @@ const show = (v: unknown): string => {
     const rest = Object.entries(v).filter(([k]) => k !== "_tag");
     return rest.length === 0 ? String(v._tag) : `${String(v._tag)}(${show(rest[0]![1])})`;
   }
-  const text = typeof v === "function" ? "<function>" : (JSON.stringify(v) ?? String(v));
+  const text = typeof v === "function" ? "<function>" : jsonShow(v);
   return text.length > 60 ? `${text.slice(0, 57)}...` : text;
 };
-
-const showPayload = (payload: unknown) => (payload === undefined ? "" : ` ${show(payload)}`);
 
 export const showExit = (exit: SimExit<unknown, unknown>): string => {
   if (exit.ok) return exit.value === undefined ? "ok" : `ok ${show(exit.value)}`;

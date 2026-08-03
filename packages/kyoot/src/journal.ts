@@ -1,5 +1,7 @@
-import type { AnyKyoot, Kyoot } from "./model.ts";
-import { type Done, step as start } from "./step.ts";
+import type { AnyKyoot, Kyoot, OnOp } from "./model.ts";
+import { openSession, type Answer as SessionAnswer, type Session, type Turn } from "./session.ts";
+import { show } from "./show.ts";
+import { toStep, type Done } from "./step.ts";
 import type { Answer, Payload, Row } from "./types.ts";
 
 export type Entry =
@@ -42,14 +44,6 @@ export class Diverged extends Error {
   }
 }
 
-const show = (payload: unknown): string => {
-  try {
-    return JSON.stringify(payload) ?? String(payload);
-  } catch {
-    return String(payload);
-  }
-};
-
 interface PendingAt<A, S extends Row, K extends keyof S> extends Disposable {
   readonly done: false;
   readonly key: K;
@@ -64,117 +58,114 @@ export type JournalPending<A, S extends Row> = { [K in keyof S]: PendingAt<A, S,
 
 export type JournalStep<A, S extends Row = {}> = Done<A> | JournalPending<A, S>;
 
-interface AnyPending extends Disposable {
-  readonly done: false;
-  readonly key: PropertyKey;
-  readonly payload: unknown;
-  resume(value: unknown): AnyStep;
-  raise(error: unknown): AnyStep;
-  cancel(): AnyStep;
-}
+type Same = (key: string, now: unknown, recorded: unknown) => boolean;
 
-type AnyStep = Done<unknown> | AnyPending;
-
-type Run = <T>(f: () => T) => T;
-
-const sameJson = (_key: string, a: unknown, b: unknown): boolean => {
-  try {
-    return JSON.stringify(a) === JSON.stringify(b);
-  } catch {
-    return a === b;
-  }
-};
-
-const apply = (s: AnyPending, entry: Entry): AnyStep => {
-  switch (entry.kind) {
-    case "resume":
-      return s.resume(entry.value);
-    case "raise":
-      return s.raise(entry.error);
-    case "cancel":
-      return s.cancel();
-  }
-};
-
-class Journaled implements Disposable {
-  readonly done = false;
-  readonly key: PropertyKey;
-  readonly payload: unknown;
-  private inner: AnyPending | undefined;
+class RecordingSession implements Session {
+  current: Turn<unknown> | undefined;
+  private readonly inner: Session;
   private readonly journal: Entry[];
-  private readonly run: Run;
+  private readonly same: Same;
+  private replayed = false;
 
-  constructor(inner: AnyPending, journal: Entry[], run: Run) {
+  constructor(inner: Session, journal: Entry[], same: Same) {
     this.inner = inner;
     this.journal = journal;
-    this.run = run;
-    this.key = inner.key;
-    this.payload = inner.payload;
+    this.same = same;
   }
 
-  resume(value: unknown): AnyStep {
-    return this.answer({ kind: "resume", value });
+  get started(): boolean {
+    return this.inner.started;
   }
 
-  raise(error: unknown): AnyStep {
-    return this.answer({ kind: "raise", error });
+  get finished(): boolean {
+    return this.inner.finished;
   }
 
-  cancel(): AnyStep {
-    return this.answer({ kind: "cancel" });
+  start(): Turn<unknown> {
+    return this.replay();
+  }
+
+  replay(): Turn<unknown> {
+    if (this.replayed) throw new Error("session already started");
+    this.replayed = true;
+    let t = this.inner.start();
+    this.current = t;
+    for (let i = 0; i < this.journal.length; i++) {
+      const entry = this.journal[i]!;
+      if (
+        t.outcome !== "suspended" ||
+        t.key !== entry.key ||
+        !this.same(entry.key, t.payload, entry.payload)
+      ) {
+        throw new Diverged(
+          i,
+          entry,
+          t.outcome === "done" || t.outcome === "yielded"
+            ? { done: true }
+            : { key: t.key, payload: t.payload },
+        );
+      }
+      t = this.inner.turn(
+        entry.kind === "resume"
+          ? { kind: "resume", value: entry.value }
+          : entry.kind === "raise"
+            ? { kind: "raise", error: entry.error }
+            : { kind: "cancel" },
+      );
+      this.current = t;
+    }
+    return t;
+  }
+
+  turn(answer: SessionAnswer): Turn<unknown> {
+    if (answer.kind === "resumeWith") throw new TypeError("resumeWith can't be journaled");
+    const current = this.current;
+    let key: unknown;
+    let payload: unknown;
+    if (current?.outcome === "suspended" || current?.outcome === "preempted") {
+      key = current.key;
+      payload = current.payload;
+    }
+    if (typeof key !== "string") {
+      throw new TypeError(`effect key ${String(key)} is not a string, so it can't be journaled`);
+    }
+    if (answer.kind === "continue") throw new TypeError("continue can't be journaled");
+    const entry: Entry =
+      answer.kind === "resume"
+        ? { key, payload, kind: "resume", value: answer.value }
+        : answer.kind === "raise"
+          ? { key, payload, kind: "raise", error: answer.error }
+          : { key, payload, kind: "cancel" };
+    this.journal.push(entry);
+    const t = this.inner.turn(answer);
+    this.current = t;
+    return t;
+  }
+
+  handlers(): ReadonlyArray<readonly [PropertyKey, OnOp]> {
+    return this.inner.handlers();
   }
 
   [Symbol.dispose](): void {
-    const inner = this.inner;
-    if (inner === undefined) return;
-    this.inner = undefined;
-    inner[Symbol.dispose]();
-  }
-
-  private answer(
-    how:
-      | { kind: "resume"; value: unknown }
-      | { kind: "raise"; error: unknown }
-      | { kind: "cancel" },
-  ) {
-    const inner = this.inner;
-    if (inner === undefined) throw new Error("step already used");
-    if (typeof this.key !== "string") {
-      throw new TypeError(
-        `effect key ${String(this.key)} is not a string, so it can't be journaled`,
-      );
-    }
-    this.inner = undefined;
-    const entry = { key: this.key, payload: this.payload, ...how } as Entry;
-
-    this.journal.push(entry);
-    return wrap(
-      this.run(() => apply(inner, entry)),
-      this.journal,
-      this.run,
-    );
+    this.inner[Symbol.dispose]();
   }
 }
-
-const wrap = (s: AnyStep, journal: Entry[], run: Run): AnyStep =>
-  s.done ? s : new Journaled(s, journal, run);
 
 export function step<A, S extends Row>(
   program: Kyoot<A, S>,
   journal: Entry[] = [],
   options: Options = {},
 ): JournalStep<A, S> {
-  const same = options.same ?? sameJson;
-  const run: Run = (f) => f();
-  return run(() => {
-    let s = start(program as AnyKyoot) as AnyStep;
-    for (let i = 0; i < journal.length; i++) {
-      const entry = journal[i]!;
-      if (s.done || s.key !== entry.key || !same(entry.key, s.payload, entry.payload)) {
-        throw new Diverged(i, entry, s.done ? { done: true } : s);
+  const same: Same =
+    options.same ??
+    ((_key, a, b) => {
+      try {
+        return JSON.stringify(a) === JSON.stringify(b);
+      } catch {
+        return a === b;
       }
-      s = apply(s, entry);
-    }
-    return wrap(s, journal, run);
-  }) as never;
+    });
+  const recording = new RecordingSession(openSession(program as AnyKyoot), journal, same);
+  const current = recording.replay();
+  return toStep(recording, current) as unknown as JournalStep<A, S>;
 }

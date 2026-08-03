@@ -1,14 +1,63 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { effect, Kyoot } from "../src/index.ts";
+import { effect, Kyoot, Random } from "../src/index.ts";
+import type { MergeAll, Row } from "../src/index.ts";
 import * as Journal from "../src/journal.ts";
-import * as Random from "../src/effects/random.ts";
-import * as Var from "../src/effects/var.ts";
 import * as Example from "../examples/journal.ts";
 
 const Ask = effect<string, string>()("ask");
 const Confirm = effect<string, boolean>()("confirm");
 const Tidy = effect<string, void>()("tidy");
+
+// Local stand-ins for the deleted Var/Random modules, built on effect().
+// RandFx shares Random's "random" key, so its handlers answer Random.int/next.
+const RandFx = effect<void, number>()("random");
+
+const seeded = (seed: number) =>
+  Kyoot.perRun(() => {
+    let s = seed;
+    return RandFx.handle(() => {
+      let t = (s + 0x6d2b79f5) | 0;
+      t = Math.imul(t ^ (t >>> 15), t | 1);
+      t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+      s = s + 0x6d2b79f5;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    });
+  });
+
+const makeVar = <V, const Id extends string = string>(id: Id) => {
+  const getFx = effect<void, V>()(`var/${id}/get`);
+  const setFx = effect<V, void>()(`var/${id}/set`);
+  const updateFx = effect<(value: V) => V, void>()(`var/${id}/update`);
+  const run =
+    (initial: V) =>
+    <A, S extends Row>(
+      k: Kyoot<A, S>,
+    ): Kyoot<
+      readonly [A, V],
+      MergeAll<Omit<S, `var/${Id}/get` | `var/${Id}/set` | `var/${Id}/update`>>
+    > =>
+      Kyoot.gen(function* () {
+        let value = initial;
+        let scoped: Kyoot<A, any> = k as Kyoot<A, any>;
+        scoped = getFx.handle(() => value)(scoped) as Kyoot<A, any>;
+        scoped = setFx.handle((v) => {
+          value = v;
+        })(scoped) as Kyoot<A, any>;
+        scoped = updateFx.handle((f) => {
+          value = f(value);
+        })(scoped) as Kyoot<A, any>;
+        const a = yield* scoped;
+        return [a, value] as const;
+      }) as never;
+  return {
+    get: getFx(),
+    set: setFx,
+    update: updateFx,
+    intercept: { get: getFx.intercept, set: setFx.intercept, update: updateFx.intercept },
+    run,
+  };
+};
 
 const pending = <T extends { readonly done: boolean }>(step: T) => {
   assert.equal(step.done, false);
@@ -97,24 +146,17 @@ test("journal: raise is recorded and replayed where the program can catch it", (
 });
 
 test("journal: handler state inside the program is rebuilt by replay", () => {
-  const Count = Var.tag<number>()("count");
+  const Count = makeVar<number>("count");
   const program = Kyoot.gen(function* () {
     const roll = yield* Random.int(100);
     yield* Count.update((n) => n + roll);
     yield* Ask("pause");
     return yield* Count.get;
-  }).pipe(Count.run(0), Random.seeded(7));
+  }).pipe(Count.run(0), seeded(7));
   const journal: Journal.Entry[] = [];
   const first: any = pending(Journal.step(program, journal)).resume("x");
   const second: any = Journal.step(program, restart(journal));
   assert.deepEqual(second, first);
-});
-
-test("journal: Math.random inside the program throws instead of breaking replay", () => {
-  const program = Kyoot.gen(function* () {
-    return yield* Ask(String(yield* Random.next));
-  }).pipe(Random.live);
-  assert.throws(() => Journal.step(program), /Math.random\(\) inside a journaled step/);
 });
 
 test("journal: a program that asks something else than recorded throws Diverged", () => {

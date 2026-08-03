@@ -8,10 +8,10 @@ import {
   type Body,
   type BodyRow,
   type BodyValue,
-} from "../core.ts";
-import { sleep } from "../async/clock.ts";
-import type { AnyKyoot, Kyoot } from "../model.ts";
-import type { MergeAll, Op, Payload, Row } from "../types.ts";
+} from "./core.ts";
+import { sleep } from "./clock.ts";
+import type { AnyKyoot, Kyoot } from "./model.ts";
+import type { MergeAll, Op, Payload, Row } from "./types.ts";
 import { Result } from "./result.ts";
 
 export { Result } from "./result.ts";

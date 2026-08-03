@@ -1,10 +1,38 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { Kyoot } from "../src/index.ts";
-import * as Fail from "../src/effects/fail.ts";
-import * as Var from "../src/effects/var.ts";
+import { effect, Fail, Kyoot } from "../src/index.ts";
+import type { MergeAll, Row } from "../src/index.ts";
 
-const Total = Var.tag<number>()("Total");
+// Local stand-in for the deleted Var module, built on effect().
+const makeVar = <V, const Id extends string = string>(id: Id) => {
+  const getFx = effect<void, V>()(`var/${id}/get`);
+  const setFx = effect<V, void>()(`var/${id}/set`);
+  const updateFx = effect<(value: V) => V, void>()(`var/${id}/update`);
+  const run =
+    (initial: V) =>
+    <A, S extends Row>(
+      k: Kyoot<A, S>,
+    ): Kyoot<
+      readonly [A, V],
+      MergeAll<Omit<S, `var/${Id}/get` | `var/${Id}/set` | `var/${Id}/update`>>
+    > =>
+      Kyoot.gen(function* () {
+        let value = initial;
+        let scoped: Kyoot<A, any> = k as Kyoot<A, any>;
+        scoped = getFx.handle(() => value)(scoped) as Kyoot<A, any>;
+        scoped = setFx.handle((v) => {
+          value = v;
+        })(scoped) as Kyoot<A, any>;
+        scoped = updateFx.handle((f) => {
+          value = f(value);
+        })(scoped) as Kyoot<A, any>;
+        const a = yield* scoped;
+        return [a, value] as const;
+      }) as never;
+  return { get: getFx(), set: setFx, update: updateFx, run };
+};
+
+const Total = makeVar<number>("Total");
 
 test("Fail.run: success becomes Result.ok", () => {
   const flag = false as boolean;

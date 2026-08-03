@@ -178,14 +178,6 @@ const makeDirect = (direct: (payload: any) => unknown): OnOp => {
   return onOp;
 };
 
-export const answering =
-  <const K extends string, P, A>(
-    key: K,
-    answer: (payload: P) => A,
-  ): Handle<K, P, A, Kyoot<never>> =>
-  (k) =>
-    makeHandler(key, k, makeDirect(answer as (payload: any) => unknown)) as never;
-
 export const makeIntercept = <K extends string, P, A, C extends Row = {}>(
   key: K,
 ): Intercept<K, P, A, C> => {
@@ -229,22 +221,7 @@ export type Control<K extends string, P, A, ROp> = <B, S extends Row & { [k in K
   k: Kyoot<B, S>,
 ) => Kyoot<B | BodyValue<ROp>, MergeAll<Omit<S, K> | BodyRow<ROp>>>;
 
-type IsVoid<A> = [A] extends [never] ? false : [A] extends [void] ? true : false;
-
-export type Collect<K extends string, P> = <B, S extends Row & { [k in K]?: Op<P, void> }>(
-  k: Kyoot<B, S>,
-) => Kyoot<readonly [B, Array<Payload<S, K>>], MergeAll<Omit<S, K>>>;
-
-export type Discard<K extends string, P> = <B, S extends Row & { [k in K]?: Op<P, void> }>(
-  k: Kyoot<B, S>,
-) => Kyoot<B, MergeAll<Omit<S, K>>>;
-
-type VoidEffectExtras<K extends string, P> = {
-  readonly collect: Collect<K, P>;
-  readonly discard: Discard<K, P>;
-};
-
-interface DeclaredEffectBase<K extends string, P, A, C extends Row = {}> {
+export interface DeclaredEffect<K extends string, P, A, C extends Row = {}> {
   (...args: void extends P ? [payload?: P] : [payload: P]): Performed<K, P, A, C>;
   readonly key: K;
   readonly handle: <R extends Body<A>>(onOp: (payload: P) => R) => Handle<K, P, A, R, C>;
@@ -252,14 +229,6 @@ interface DeclaredEffectBase<K extends string, P, A, C extends Row = {}> {
   readonly intercept: Intercept<K, P, A, C>;
   readonly _effect?: (p: P, a: A, c: C) => void;
 }
-
-export type DeclaredEffect<K extends string, P, A, C extends Row = {}> = DeclaredEffectBase<
-  K,
-  P,
-  A,
-  C
-> &
-  (IsVoid<A> extends true ? VoidEffectExtras<K, P> : {});
 
 export interface EffectSpec<P, A, C extends Row = {}> {
   <const K extends string>(key: K): DeclaredEffect<K, P, A, C>;
@@ -284,121 +253,5 @@ export const effect = <P, A, C extends Row = {}>(): EffectSpec<P, A, C> =>
       handle,
       control,
       intercept: makeIntercept<K, P, A, C>(key),
-      collect: collect(key),
-      discard: answering(key, () => undefined),
     }) as unknown as DeclaredEffect<K, P, A, C>;
   }) as EffectSpec<P, A, C>;
-
-type SpecPayload<D> = D extends EffectSpec<infer P, any, any> ? P : never;
-type SpecAnswer<D> = D extends EffectSpec<any, infer A, any> ? A : never;
-type SpecSite<D> = D extends EffectSpec<any, any, infer C> ? C : never;
-
-type ServiceDefs = Record<string, EffectSpec<any, any, any>>;
-
-type Handlers<Defs extends ServiceDefs> = {
-  [N in keyof Defs]: (payload: SpecPayload<Defs[N]>) => Body<SpecAnswer<Defs[N]>>;
-};
-
-type RowOf<Prefix extends string, Defs extends ServiceDefs> = {
-  [N in keyof Defs & string as `${Prefix}/${N}`]?: Op<SpecPayload<Defs[N]>, SpecAnswer<Defs[N]>>;
-};
-
-type ReturnOf<F> = F extends (...args: never) => infer R ? R : never;
-
-type DirectRowsOf<Defs extends ServiceDefs, H extends Handlers<Defs>> = {
-  [N in keyof Defs]: DirectRows<ReturnOf<H[N]>, SpecSite<Defs[N]>>;
-}[keyof Defs];
-
-type HandleAll<Prefix extends string, Defs extends ServiceDefs, H extends Handlers<Defs>> = <
-  B,
-  S extends Row & RowOf<Prefix, Defs>,
->(
-  k: Kyoot<B, S>,
-) => Kyoot<B, MergeAll<Omit<S, `${Prefix}/${keyof Defs & string}`> | DirectRowsOf<Defs, H>>>;
-
-type Interceptors<Prefix extends string, Defs extends ServiceDefs> = {
-  [N in keyof Defs & string]?: Parameters<
-    Intercept<`${Prefix}/${N}`, SpecPayload<Defs[N]>, SpecAnswer<Defs[N]>, SpecSite<Defs[N]>>
-  >[0];
-};
-
-type InterceptAll<
-  Prefix extends string,
-  Defs extends ServiceDefs,
-  H extends Interceptors<Prefix, Defs>,
-> = <B, S extends Row>(
-  k: Kyoot<B, S>,
-) => Kyoot<
-  B,
-  MergeAll<
-    | Omit<S, `${Prefix}/${keyof H & keyof Defs & string}`>
-    | BodyRow<ReturnOf<NonNullable<H[keyof H]>>>
-  >
->;
-
-type ServiceOp<Prefix extends string, N extends string, D> =
-  D extends EffectSpec<infer P, infer A, infer C>
-    ? DeclaredEffect<`${Prefix}/${N}`, P, A, C>
-    : never;
-
-type ServiceOps<Prefix extends string, Defs extends ServiceDefs> = {
-  readonly [N in keyof Defs & string]: ServiceOp<Prefix, N, Defs[N]>;
-};
-
-export type Service<Prefix extends string, Defs extends ServiceDefs> = ServiceOps<Prefix, Defs> & {
-  readonly handle: <H extends Handlers<Defs>>(handlers: H) => HandleAll<Prefix, Defs, H>;
-  readonly intercept: <H extends Interceptors<Prefix, Defs>>(
-    interceptors: H,
-  ) => InterceptAll<Prefix, Defs, H>;
-};
-
-type Wrap = (k: AnyKyoot) => AnyKyoot;
-type Loose = {
-  readonly key: string;
-  readonly handle: (onOp: unknown) => Wrap;
-  readonly intercept: (f: unknown) => Wrap;
-};
-
-export const service = <const Prefix extends string, const Defs extends ServiceDefs>(
-  prefix: Prefix,
-  defs: Defs,
-): Service<Prefix, Defs> => {
-  const ops: Record<string, Loose> = {};
-  for (const [name, def] of Object.entries(defs)) {
-    ops[name] = def(`${prefix}/${name}`) as unknown as Loose;
-  }
-  const handle = (handlers: Record<string, unknown>) => (k: AnyKyoot) =>
-    Object.entries(ops).reduce((acc, [n, e]) => e.handle(handlers[n])(acc), k);
-  const intercept = (interceptors: Record<string, unknown>) => (k: AnyKyoot) =>
-    Object.entries(ops).reduce(
-      (acc, [n, e]) => (interceptors[n] ? e.intercept(interceptors[n])(acc) : acc),
-      k,
-    );
-  return Object.assign({ ...ops }, { handle, intercept }) as unknown as Service<Prefix, Defs>;
-};
-
-export const collect =
-  <const K extends string>(key: K) =>
-  <A, S extends Row & { [k in K]?: Op<unknown, void> }>(
-    k: Kyoot<A, S>,
-  ): Kyoot<readonly [A, Array<Payload<S, K>>], MergeAll<Omit<S, K>>> =>
-    gen(function* () {
-      const payloads: unknown[] = [];
-      const a = yield* makeHandler(key, k, (payload, resume) => {
-        payloads.push(payload);
-        return resume(undefined);
-      });
-      return [a, payloads] as const;
-    }) as never;
-
-export const forEach =
-  <const K extends string, P, R>(key: K, f: (payload: P) => R) =>
-  <A, S extends Row & { [k in K]?: Op<P, void> }>(
-    k: Kyoot<A, S>,
-  ): Kyoot<A, MergeAll<Omit<S, K> | BodyRow<R>>> => {
-    const run = isGenFn(f) ? wrapGen(f) : f;
-    return makeHandler(key, k, (payload, resume) => {
-      const r = run(payload);
-      return isKyoot(r) ? r.flatMap(() => resume(undefined)) : resume(undefined);
-    }) as never;
-  };

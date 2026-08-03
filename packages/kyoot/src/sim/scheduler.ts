@@ -1,10 +1,9 @@
-import * as Fail from "../effects/fail.ts";
-import type { Err } from "../effects/fail.ts";
+import * as Fail from "../fail.ts";
+import type { Err } from "../fail.ts";
+import type { ConcurrencyKey, Exit, Fiber, ForkRequest } from "../kernel.ts";
 import { Machine, wrapHandlers, type Outcome } from "../machine.ts";
 import type { AnyKyoot, Kyoot } from "../model.ts";
 import type { Only, Payload, Row } from "../types.ts";
-import type { ConcurrencyKey, Exit, Fiber, ForkRequest } from "../async/effects.ts";
-import { guarded } from "./guard.ts";
 import { prng, random, type Strategy } from "./strategy.ts";
 
 export type Stuck =
@@ -31,8 +30,6 @@ export interface RunOptions {
   readonly strategy?: Strategy;
 
   readonly maxSteps?: number;
-
-  readonly guard?: boolean;
 }
 
 export interface SimResult<A, E> {
@@ -81,9 +78,7 @@ export function run<A, S extends Row>(
   program: SimProgram<A, S>,
   options: RunOptions,
 ): SimResult<A, FailOf<S>> {
-  return options.guard === false
-    ? simulate(program, options)
-    : guarded(() => simulate(program, options));
+  return simulate(program, options);
 }
 
 function simulate<A, S extends Row>(
@@ -236,13 +231,6 @@ function simulate<A, S extends Row>(
         log(f, `random → ${x.toFixed(3)}`);
         return schedule(f, { kind: "resume", value: x });
       }
-    }
-    if (key === "async") {
-      log(f, "async ✗");
-      const error = new Error(
-        `sim: promise interop (Async.fromPromise) can't run in a simulation (fiber ${f.handle.name}); handle the effect without promises`,
-      );
-      return schedule(f, { kind: "raise", error });
     }
     log(f, `unhandled ${key}`);
     const error = new Error(`sim: no handler for effect '${key}' in fiber ${f.handle.name}`);

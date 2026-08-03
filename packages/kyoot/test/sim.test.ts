@@ -1,15 +1,19 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { effect, Kyoot, type Op, type Row } from "../src/index.ts";
-import * as Fail from "../src/effects/fail.ts";
-import * as Random from "../src/effects/random.ts";
-import * as Clock from "../src/async/clock.ts";
-import * as Fiber from "../src/async/fiber.ts";
-import type { Fiber as FiberRef } from "../src/async/fiber.ts";
+import {
+  Clock,
+  effect,
+  Fail,
+  Fiber,
+  Kyoot,
+  Random,
+  Timeout,
+  type Fiber as FiberRef,
+  type Op,
+  type Row,
+} from "../src/index.ts";
 import * as Sim from "../src/sim/index.ts";
 import * as Tickets from "../examples/sim/tickets.ts";
-import * as Payments from "../examples/sim/payments.ts";
-import * as Rare from "../examples/sim/rare.ts";
 
 const Note = effect<string, void>()("io/note");
 const withNotes = <A, S extends Row>(program: Kyoot<A, S>) =>
@@ -218,7 +222,7 @@ test("sim: timeout fails after the deadline in virtual time and interrupts the w
   const r = Sim.run(withNotes(Fail.run(Fiber.timeout(5_000, slow))), { seed: 0 });
   assert.ok(r.exit.ok);
   const inner = r.exit.value.value;
-  assert.ok(!inner.ok && inner.cause._tag === "Fail" && inner.cause.error instanceof Fiber.Timeout);
+  assert.ok(!inner.ok && inner.cause._tag === "Fail" && inner.cause.error instanceof Timeout);
   assert.deepEqual(r.exit.value.seen, ["work stopped"]);
   assert.equal(r.now, 5_000);
 
@@ -289,17 +293,73 @@ test("demo: explore finds the ticket oversell, replays it, and passes the fix", 
   assert.deepEqual(fixed, { ok: true, runs: 1000 });
 });
 
+// Inline payments demo (formerly examples/sim/payments.ts): a charge behind a
+// timeout, retried with backoff. Without an idempotency key a slow first
+// attempt can still land after the retry charged again.
+type ChargeRequest = { readonly order: string; readonly cents: number; readonly key?: string };
+const Gateway = effect<ChargeRequest, { readonly status: 200 | 503 }>()("gateway/charge");
+
+class GaveUp {
+  readonly _tag = "GaveUp";
+}
+
+const payOrder = (order: string, cents: number, idempotent: boolean) =>
+  Kyoot.gen(function* () {
+    for (let attempt = 1; attempt <= 8; attempt++) {
+      const key = idempotent ? `${order}-charge` : undefined;
+      const reply = yield* Fail.run(
+        Fiber.timeout(10_000, Gateway({ order, cents, key }), { name: "charge" }),
+      );
+      if (reply.ok && reply.value.status === 200) return `paid on attempt ${attempt}`;
+      yield* Clock.sleep(Math.min(30_000 * 2 ** (attempt - 1), 3_600_000));
+    }
+    return yield* Fail.fail(new GaveUp());
+  });
+
+const withGateway = <A, S extends Row>(program: Kyoot<A, S>) =>
+  Kyoot.defer(() => {
+    const charges: string[] = [];
+    const seen = new Set<string>();
+    const handler = Gateway.handle((req) =>
+      Kyoot.gen(function* () {
+        const roll = yield* Random.next;
+        if (roll < 0.3) {
+          yield* Clock.sleep(200);
+          return { status: 503 as const };
+        }
+        if (req.key === undefined || !seen.has(req.key)) charges.push(req.order);
+        if (req.key !== undefined) seen.add(req.key);
+        yield* Clock.sleep(roll < 0.5 ? 7_200_000 : 300);
+        return { status: 200 as const };
+      }),
+    );
+    return program.pipe(handler, Fail.run).map((outcome) => ({ outcome, charges }));
+  });
+
+const chargedOnce = (
+  r: Sim.SimResult<
+    { readonly outcome: Fail.Result<unknown, unknown>; readonly charges: readonly string[] },
+    unknown
+  >,
+) => {
+  if (!r.exit.ok) return `unexpected ${Sim.showExit(r.exit)}`;
+  const n = r.exit.value.charges.length;
+  return n <= 1 || `order charged ${n} times (${Sim.showExit(r.exit.value.outcome)})`;
+};
+
 test("demo: virtual time finds the double charge behind a timeout and retry", () => {
-  const found = Sim.explore(Payments.withGateway(Payments.naive), {
+  const naive = payOrder("order-42", 4_999, false);
+  const safe = payOrder("order-42", 4_999, true);
+  const found = Sim.explore(withGateway(naive), {
     seeds: 500,
-    check: Payments.chargedOnce,
+    check: chargedOnce,
   });
   assert.equal(found.ok, false);
   assert.ok(!found.ok && found.result.now >= 10_000);
-  assert.deepEqual(
-    Sim.explore(Payments.withGateway(Payments.safe), { seeds: 500, check: Payments.chargedOnce }),
-    { ok: true, runs: 500 },
-  );
+  assert.deepEqual(Sim.explore(withGateway(safe), { seeds: 500, check: chargedOnce }), {
+    ok: true,
+    runs: 500,
+  });
 });
 
 const strategies = [
@@ -354,25 +414,93 @@ test("sim: bounded keeps one fiber running except at its preemption points", () 
   assert.ok(switches(Sim.random(), 1) > 3);
 });
 
+// Inline stale-cache demo (formerly examples/sim/rare.ts): a refresh reads the
+// config version, loads its data, then stores it in a cache that an update
+// can bump past and clear in between.
+const RareVersion = effect<void, number>()("config/version");
+const RareBump = effect<void, number>()("config/bump");
+const RareLoad = effect<number, string>()("config/load");
+const RareCacheGet = effect<void, string | undefined>()("cache/get");
+const RareCachePut = effect<{ version: number; data: string }, void>()("cache/put");
+const RareCacheClear = effect<void, void>()("cache/clear");
+const RareAudit = effect<string, void>()("audit");
+
+const rareRefresh = Kyoot.gen(function* () {
+  for (let i = 0; i < 30; i++) yield* RareAudit("refresh tick");
+  const version = yield* RareVersion();
+  const data = yield* RareLoad(version);
+  yield* RareCachePut({ version, data });
+});
+
+const rareUpdate = Kyoot.gen(function* () {
+  for (let i = 0; i < 30; i++) yield* RareAudit("update tick");
+  yield* RareBump();
+  for (let i = 0; i < 12; i++) yield* RareAudit("update notify");
+  yield* RareCacheClear();
+});
+
+const rareHandler = Kyoot.gen(function* () {
+  for (let i = 0; i < 40; i++) yield* RareCacheGet();
+});
+
+const rareProgram = Kyoot.gen(function* () {
+  const fibers = [
+    yield* Fiber.fork(rareRefresh, { name: "refresh" }),
+    yield* Fiber.fork(rareUpdate, { name: "update" }),
+    yield* Fiber.fork(rareHandler, { name: "req1" }),
+    yield* Fiber.fork(rareHandler, { name: "req2" }),
+  ];
+  for (const fiber of fibers) yield* Fiber.join(fiber);
+});
+
+type RareConfig = {
+  readonly version: number;
+  readonly cached: { readonly version: number; readonly data: string } | undefined;
+};
+
+const rareWithStore = Kyoot.defer(() => {
+  let version = 1;
+  let cached: { version: number; data: string } | undefined;
+  return rareProgram
+    .pipe(
+      RareVersion.handle(() => version),
+      RareBump.handle(() => ++version),
+      RareLoad.handle((v) => `config v${v}`),
+      RareCacheGet.handle(() => cached?.data),
+      RareCachePut.handle((entry) => void (cached = entry)),
+      RareCacheClear.handle(() => void (cached = undefined)),
+      RareAudit.handle(() => undefined),
+    )
+    .map((): RareConfig => ({ version, cached }));
+});
+
+const rareCurrent = (c: RareConfig) =>
+  c.cached === undefined ||
+  c.cached.version === c.version ||
+  `cache holds v${c.cached.version}, config is v${c.version}`;
+
+const rareFresh = (r: Sim.SimResult<RareConfig, unknown>) =>
+  !r.exit.ok || rareCurrent(r.exit.value);
+
 test("sim: PCT finds a rare stale-cache bug that random scheduling mostly misses", () => {
-  const found = Sim.explore(Rare.withStore, {
+  const found = Sim.explore(rareWithStore, {
     seeds: 500,
-    check: Rare.fresh,
+    check: rareFresh,
     strategy: Sim.pct({ depth: 2, steps: 200 }),
   });
   assert.ok(!found.ok);
   assert.equal(found.strategy, "pct(depth=2)");
-  const again = Sim.run(Rare.withStore, {
+  const again = Sim.run(rareWithStore, {
     seed: found.seed,
     strategy: Sim.replay(found.result.choices),
   });
-  assert.notEqual(Rare.fresh(again), true);
+  assert.notEqual(rareFresh(again), true);
   assert.equal(Sim.format(again.trace), Sim.format(found.result.trace));
 
   const count = (strategy: Sim.Strategy) => {
     let n = 0;
     for (let seed = 0; seed < 500; seed++) {
-      if (Rare.fresh(Sim.run(Rare.withStore, { seed, strategy })) !== true) n++;
+      if (rareFresh(Sim.run(rareWithStore, { seed, strategy })) !== true) n++;
     }
     return n;
   };
@@ -398,7 +526,7 @@ const lost = Kyoot.defer(() => {
     .pipe(
       Read.handle(() => value),
       Write.handle((v) => void (value = v)),
-      Note.discard,
+      Note.handle(() => undefined),
     )
     .map(() => value);
 });
@@ -453,14 +581,14 @@ test("shrink: the ticket race shrinks to one preemption between the two fans", (
 });
 
 test("shrink: reaches a smaller schedule for the rare stale cache", () => {
-  const found = Sim.explore(Rare.withStore, {
+  const found = Sim.explore(rareWithStore, {
     seeds: 500,
-    check: Rare.fresh,
+    check: rareFresh,
     strategy: Sim.pct({ depth: 2, steps: 200 }),
   });
   assert.ok(!found.ok && found.shrunk !== undefined);
   assert.ok(found.shrunk.after.preemptions < found.shrunk.before.preemptions);
-  assert.notEqual(Rare.fresh(found.shrunk.result), true);
+  assert.notEqual(rareFresh(found.shrunk.result), true);
 });
 
 test("shrink: a run that passes the check is returned unchanged", () => {
@@ -530,42 +658,7 @@ test("sim: a typed handler failure is catchable and reaches a joined fiber", () 
   });
 });
 
-const ambient = {
-  "Date.now": () => Date.now(),
-  "Math.random": () => Math.random(),
-  setTimeout: () => setTimeout(() => {}, 1),
-  "performance.now": () => performance.now(),
-} as const;
-
-for (const [name, use] of Object.entries(ambient)) {
-  test(`sim guard: ${name} inside a simulated program is a defect`, () => {
-    const program = Kyoot.gen(function* () {
-      yield* Fiber.yieldNow;
-      return use();
-    });
-    const r = Sim.run(program, { seed: 1 });
-    assert.ok(!r.exit.ok && r.exit.cause._tag === "Defect");
-    assert.match(
-      String((r.exit.cause as { defect: Error }).defect.message),
-      new RegExp(`${name.replace(".", "\\.")}\\(\\) inside Sim.run breaks determinism`),
-    );
-  });
-}
-
-test("sim guard: globals are restored after a run, also after a failure", () => {
-  const before = [Date.now, Math.random, setTimeout, performance.now, setInterval];
-  const same = () =>
-    assert.deepEqual([Date.now, Math.random, setTimeout, performance.now, setInterval], before);
-  Sim.run(Clock.sleep(1), { seed: 1 });
-  same();
-  Sim.run(
-    Kyoot.gen(function* () {
-      yield* Fiber.yieldNow;
-      return Date.now();
-    }),
-    { seed: 1 },
-  );
-  same();
+test("sim: a throwing deferred factory is a defect and a broken strategy throws out", () => {
   const broken = Sim.run(
     Kyoot.defer((): never => {
       throw new Error("factory broke");
@@ -574,7 +667,6 @@ test("sim guard: globals are restored after a run, also after a failure", () => 
   );
   assert.ok(!broken.exit.ok && broken.exit.cause._tag === "Defect");
   assert.match(String((broken.exit.cause as { defect: Error }).defect.message), /factory broke/);
-  same();
   assert.throws(
     () =>
       Sim.run(Clock.sleep(1), {
@@ -588,34 +680,4 @@ test("sim guard: globals are restored after a run, also after a failure", () => 
       }),
     /strategy broke/,
   );
-  same();
-  assert.ok(Date.now() > 0);
-});
-
-test("sim guard: explore and shrink runs are guarded too", () => {
-  const program = Fiber.all([
-    Kyoot.gen(function* () {
-      yield* Fiber.yieldNow;
-      return Date.now();
-    }),
-  ]);
-  const found = Sim.explore(program, { seeds: 3, check: (r) => r.exit.ok || "defect" });
-  assert.ok(!found.ok);
-  assert.ok(!found.result.exit.ok && found.result.exit.cause._tag === "Defect");
-  assert.match(
-    String((found.result.exit.cause.defect as Error).message),
-    /Date\.now\(\) inside Sim\.run breaks determinism/,
-  );
-  assert.ok(typeof Date.now() === "number" && Date.now() > 0);
-});
-
-test("sim guard: { guard: false } lets ambient globals through", () => {
-  const r = Sim.run(
-    Kyoot.gen(function* () {
-      yield* Fiber.yieldNow;
-      return typeof Date.now();
-    }),
-    { seed: 1, guard: false },
-  );
-  assert.deepEqual(r.exit, { ok: true, value: "number" });
 });

@@ -1,15 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { effect, Kyoot, type Row } from "../src/index.ts";
-import * as Fail from "../src/effects/fail.ts";
-import * as Random from "../src/effects/random.ts";
-import * as Async from "../src/async/index.ts";
-import * as Clock from "../src/async/clock.ts";
-import * as Fiber from "../src/async/fiber.ts";
+import { Clock, effect, Fail, Fiber, Kyoot, type Row } from "../src/index.ts";
 import * as Sim from "../src/sim/index.ts";
-import * as Tickets from "../examples/sim/tickets.ts";
-import * as Payments from "../examples/sim/payments.ts";
-import * as Rare from "../examples/sim/rare.ts";
 
 const Lookup = effect<string, number>()("users/lookup");
 const program = Kyoot.gen(function* () {
@@ -20,31 +12,16 @@ const program = Kyoot.gen(function* () {
   return [fast.ok && fast.value, !late.ok && late.cause._tag === "Fail" && late.cause.error._tag];
 });
 
-test("drivers: the same program runs under Sim.run and runPromise", async () => {
+test("drivers: the same program runs under Sim.run", () => {
   const simLookup = Lookup.handle((name) =>
     name === "slow" ? Clock.sleep(60_000).map(() => 1) : 2,
   );
   const simulated = Sim.run(program.pipe(simLookup), { seed: 0 });
   assert.deepEqual(simulated.exit, { ok: true, value: [2, "Timeout"] });
   assert.equal(simulated.now, 6);
-
-  const lookup = <A, S extends Row>(k: Kyoot<A, S>) =>
-    k.pipe(
-      Lookup.handle((name) =>
-        Async.fromPromise(
-          (signal) =>
-            new Promise<number>((resolve) => {
-              const t = setTimeout(() => resolve(1), name === "slow" ? 60_000 : 0);
-              signal.addEventListener("abort", () => clearTimeout(t));
-              if (name !== "slow") resolve(2);
-            }),
-        ),
-      ),
-    );
-  assert.deepEqual(await Async.runPromise(program.pipe(lookup)), [2, "Timeout"]);
 });
 
-test("handlers cross forks automatically, including nested forks", async () => {
+test("handlers cross forks automatically, including nested forks", () => {
   const Name = effect<void, string>()("name");
   const child = Name().map((n) => `child sees ${n}`);
   const tree = Kyoot.gen(function* () {
@@ -52,7 +29,9 @@ test("handlers cross forks automatically, including nested forks", async () => {
     return [yield* Name(), yield* Fiber.join(f)];
   });
   const named = <A, S extends Row>(k: Kyoot<A, S>) => k.pipe(Name.handle(() => "kyoot"));
-  assert.deepEqual(await Async.runPromise(tree.pipe(named)), ["kyoot", "child sees kyoot"]);
+  const r = Sim.run(tree.pipe(named), { seed: 0 });
+  assert.ok(r.exit.ok);
+  assert.deepEqual(r.exit.value, ["kyoot", "child sees kyoot"]);
 });
 
 test("sim: ordinary handlers answer any declared key across forks", () => {
@@ -73,28 +52,17 @@ test("sim: ordinary handlers answer any declared key across forks", () => {
   assert.equal(r.now, 1_200);
 });
 
-test("sim: promise interop is raised in the fiber, with a hint", () => {
-  const r = Sim.run(Async.fromPromise(() => Promise.resolve(1)) as Kyoot<number>, { seed: 0 });
+test("sim: an unhandled custom effect is a defect mentioning no handler", () => {
+  const Mystery = effect<void, number>()("mystery");
+  const r = Sim.run(Mystery() as Kyoot<number>, { seed: 0 });
   assert.ok(!r.exit.ok && r.exit.cause._tag === "Defect");
   assert.match(
     String((r.exit.cause as { defect: Error }).defect.message),
-    /handle the effect without promises/,
+    /no handler for effect 'mystery'/,
   );
 });
 
-test("live: clock/now, random and yield are answered by the driver", async () => {
-  const t0 = Date.now();
-  const [now, x] = await Async.runPromise(
-    Kyoot.gen(function* () {
-      yield* Fiber.yieldNow;
-      return [yield* Clock.now, yield* Random.next];
-    }),
-  );
-  assert.ok(now >= t0 && now <= Date.now());
-  assert.ok(x >= 0 && x < 1);
-});
-
-test("live: yieldNow lets another fiber run", async () => {
+test("sim: yieldNow lets another fiber run", () => {
   const seen: string[] = [];
   const step = (name: string) =>
     Kyoot.gen(function* () {
@@ -103,49 +71,36 @@ test("live: yieldNow lets another fiber run", async () => {
         yield* Fiber.yieldNow;
       }
     });
-  await Async.runPromise(Fiber.all([step("a"), step("b")]));
-  assert.deepEqual(seen, ["a0", "b0", "a1", "b1", "a2", "b2"]);
-});
-
-test("live: interrupt waits for the target's finalizers, which may sleep", async () => {
-  const events: string[] = [];
-  const r = await Async.runPromise(
-    Kyoot.gen(function* () {
-      const f = yield* Fiber.fork(
-        Clock.sleep(60_000).pipe(Kyoot.ensuring(Clock.sleep(5).map(() => events.push("cleaned")))),
-      );
-      yield* Clock.sleep(1);
-      yield* Fiber.interrupt(f);
-      events.push("interrupted");
-      return yield* Fiber.wait(f);
-    }),
-  );
-  assert.ok(!r.ok && r.cause._tag === "Interrupted");
-  assert.deepEqual(events, ["cleaned", "interrupted"]);
-});
-
-test("live: Clock.virtual still makes sleeps instant inside a subtree", async () => {
+  const program = Fiber.all([step("a"), step("b")]);
+  const r = Sim.run(program, { seed: 1 });
+  assert.ok(r.exit.ok);
+  assert.equal(seen.length, 6);
   assert.deepEqual(
-    await Async.runPromise(
-      Clock.sleep(60_000)
-        .pipe(Clock.virtual)
-        .map(([, t]) => t),
-    ),
-    60_000,
+    seen.filter((s) => s.startsWith("a")),
+    ["a0", "a1", "a2"],
   );
+  assert.deepEqual(
+    seen.filter((s) => s.startsWith("b")),
+    ["b0", "b1", "b2"],
+  );
+  // Yielding hands the fiber over: the two sequences interleave.
+  assert.ok(seen.some((s, i) => i > 0 && s[0] !== seen[i - 1]![0]));
 });
 
-test("demo: the ticket oversell happens for real under runPromise, and the fix holds", async () => {
-  const racy = await Tickets.runLive();
-  assert.deepEqual(racy.charged, ["alice", "bob"]);
-  const safe = await Tickets.runLive({ safely: true });
-  assert.deepEqual(safe.value, ["alice: got a ticket", "bob: sold out"]);
-  assert.deepEqual(safe.charged, ["alice"]);
-});
-
-test("demo: payments and the stale cache also run live", async () => {
-  const paid = await Payments.runLive();
-  assert.deepEqual(paid.value, { ok: true, value: "paid on attempt 1" });
-  assert.deepEqual(paid.charges, ["order-42"]);
-  assert.equal(await Rare.runLive(), true);
+test("sim: interrupt waits for the target's finalizers, which may sleep", () => {
+  const events: string[] = [];
+  const program = Kyoot.gen(function* () {
+    const f = yield* Fiber.fork(
+      Clock.sleep(60_000).pipe(Kyoot.ensuring(Clock.sleep(5).map(() => events.push("cleaned")))),
+    );
+    yield* Clock.sleep(1);
+    yield* Fiber.interrupt(f);
+    events.push("interrupted");
+    return yield* Fiber.wait(f);
+  });
+  const r = Sim.run(program, { seed: 0 });
+  assert.ok(r.exit.ok);
+  assert.ok(!r.exit.value.ok && r.exit.value.cause._tag === "Interrupted");
+  assert.deepEqual(events, ["cleaned", "interrupted"]);
+  assert.equal(r.now, 6);
 });

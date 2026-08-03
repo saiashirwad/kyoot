@@ -1,8 +1,9 @@
-import { gen, makeOp, succeed } from "../core.ts";
-import * as Fail from "../effects/fail.ts";
-import type { Err, FailRow, Result } from "../effects/fail.ts";
-import type { AnyKyoot, Kyoot } from "../model.ts";
-import type { Answer, MergeAll, Op, Payload, Row } from "../types.ts";
+import { sleep } from "./clock.ts";
+import { gen, makeOp, succeed } from "./core.ts";
+import * as Fail from "./fail.ts";
+import type { Err, FailRow, Result } from "./fail.ts";
+import type { AnyKyoot, Kyoot } from "./model.ts";
+import type { Answer, MergeAll, Op, Payload, Row } from "./types.ts";
 
 export interface Fiber<A, E = never> {
   readonly id: number;
@@ -75,10 +76,6 @@ export const join = <A, E>(
   wait(fiber).flatMap(fromExit) as never;
 
 export const yieldNow = perform("fiber/yield", undefined);
-
-export const sleep = (ms: number) => perform("clock/sleep", ms);
-
-export const now = perform("clock/now", undefined);
 
 export class Timeout {
   readonly _tag = "Timeout";

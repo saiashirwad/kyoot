@@ -1,12 +1,15 @@
-import { effect, Kyoot } from "../src/index.ts";
-import * as Fail from "../src/effects/fail.ts";
-import * as Var from "../src/effects/var.ts";
-import type { Op, RowsOf } from "../src/index.ts";
+import {
+  Clock,
+  effect,
+  Fail,
+  Fiber,
+  Kyoot,
+  type Fiber as FiberRef,
+  type ForkRequest,
+  type Op,
+  type RowsOf,
+} from "../src/index.ts";
 import * as Sim from "../src/sim/index.ts";
-import * as Async from "../src/async/index.ts";
-import * as Clock from "../src/async/clock.ts";
-import * as Fiber from "../src/async/fiber.ts";
-import type { Fiber as FiberRef, ForkRequest } from "../src/async/fiber.ts";
 
 type Expect<T extends true> = T;
 type Equal<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
@@ -46,17 +49,17 @@ type _sleep = Expect<
 >;
 type _now = Expect<Equal<RowsOf<typeof Clock.now>, { "clock/now": Op<void, number> }>>;
 
-const Count = Var.tag<number>()("count");
-const counting = Fiber.fork(Count.get);
-type _countRows = Expect<Equal<keyof RowsOf<typeof counting>, "fiber/fork" | "var/count/get">>;
-const counted = Fiber.fork(Count.get.pipe(Count.run(0)));
+const GetCount = effect<void, number>()("count/get");
+const counting = Fiber.fork(GetCount());
+type _countRows = Expect<Equal<keyof RowsOf<typeof counting>, "fiber/fork" | "count/get">>;
+const counted = Fiber.fork(GetCount().pipe(GetCount.handle(() => 0)));
 type _countHandled = Expect<Equal<keyof RowsOf<typeof counted>, "fiber/fork">>;
-// @ts-expect-error var/count/get is still unhandled
+// @ts-expect-error count/get is still unhandled
 Sim.run(counting, { seed: 1 });
 
-const viaPromise = Async.fromPromise(() => Promise.resolve(1));
+const via = effect<void, number>()("async")();
 // @ts-expect-error Unhandled<"async">
-Sim.run(viaPromise, { seed: 1 });
+Sim.run(via, { seed: 1 });
 
 const answerDb = Get.handle((key) => key.length);
 const r = Sim.run(joined.pipe(answerDb), { seed: 1 });
@@ -68,9 +71,8 @@ Sim.run(Clock.sleep(1), { seed: 1 });
 const forkedDb = Fiber.fork(Get("k"));
 const handled = forkedDb.pipe(answerDb);
 type _handledKeys = Expect<Equal<keyof RowsOf<typeof handled>, "fiber/fork">>;
-Async.runPromise(handled);
 Sim.run(handled, { seed: 1 });
 
 const handledInChild = Fiber.fork(Get("k").pipe(answerDb));
 type _childKeys = Expect<Equal<keyof RowsOf<typeof handledInChild>, "fiber/fork">>;
-Async.runPromise(handledInChild);
+Sim.run(handledInChild, { seed: 1 });

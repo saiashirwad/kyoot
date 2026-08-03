@@ -1,20 +1,125 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { makeHandler, makeOp, op, succeed } from "../src/core.ts";
-import { effect, Kyoot, service } from "../src/index.ts";
-import * as Emit from "../src/effects/emit.ts";
-import * as Env from "../src/effects/env.ts";
-import * as Fail from "../src/effects/fail.ts";
-import * as Log from "../src/effects/log.ts";
-import * as Random from "../src/effects/random.ts";
-import * as Resource from "../src/effects/resource.ts";
-import * as Var from "../src/effects/var.ts";
-import type { Op, Row } from "../src/index.ts";
-import * as Async from "../src/async/index.ts";
-import * as Clock from "../src/async/clock.ts";
-import * as Fiber from "../src/async/fiber.ts";
+import { Clock, effect, Fail, Fiber, Kyoot, Random } from "../src/index.ts";
+import type { Fiber as FiberHandle, ForkRequest, MergeAll, Op, Row } from "../src/index.ts";
+import * as Sim from "../src/sim/index.ts";
 
-const Count = Var.tag<number>()("Count");
+// Local stand-ins for the deleted effect modules, built on effect().
+
+type LogEntry = { readonly level: "debug" | "info" | "warn" | "error"; readonly message: string };
+
+const LogFx = effect<LogEntry, void>()("log");
+
+const collectVoid =
+  <P>(handle: (onOp: (payload: P) => void) => (k: Kyoot<any, any>) => Kyoot<any, any>) =>
+  (k: Kyoot<any, any>): Kyoot<any, {}> =>
+    Kyoot.gen(function* () {
+      const seen: P[] = [];
+      const a = yield* k.pipe(
+        handle((p) => {
+          seen.push(p);
+        }),
+      );
+      return [a, seen] as const;
+    }) as never;
+
+const Log = {
+  fx: LogFx,
+  info: (message: string) => LogFx({ level: "info", message }),
+  warn: (message: string) => LogFx({ level: "warn", message }),
+  error: (message: string) => LogFx({ level: "error", message }),
+  intercept: LogFx.intercept,
+  handle: LogFx.handle,
+  collect: collectVoid<LogEntry>(LogFx.handle),
+};
+
+const RandFx = effect<void, number>()("random");
+
+const makeVar = <V, const Id extends string = string>(id: Id) => {
+  const getFx = effect<void, V>()(`var/${id}/get`);
+  const setFx = effect<V, void>()(`var/${id}/set`);
+  const updateFx = effect<(value: V) => V, void>()(`var/${id}/update`);
+  const run =
+    (initial: V) =>
+    <A, S extends Row>(
+      k: Kyoot<A, S>,
+    ): Kyoot<
+      readonly [A, V],
+      MergeAll<Omit<S, `var/${Id}/get` | `var/${Id}/set` | `var/${Id}/update`>>
+    > =>
+      Kyoot.gen(function* () {
+        let value = initial;
+        let scoped: Kyoot<A, any> = k as Kyoot<A, any>;
+        scoped = getFx.handle(() => value)(scoped) as Kyoot<A, any>;
+        scoped = setFx.handle((v) => {
+          value = v;
+        })(scoped) as Kyoot<A, any>;
+        scoped = updateFx.handle((f) => {
+          value = f(value);
+        })(scoped) as Kyoot<A, any>;
+        const a = yield* scoped;
+        return [a, value] as const;
+      }) as never;
+  return {
+    get: getFx(),
+    set: setFx,
+    update: updateFx,
+    intercept: { get: getFx.intercept, set: setFx.intercept, update: updateFx.intercept },
+    run,
+  };
+};
+
+const Count = makeVar<number>("count");
+
+const EmitFx = effect<number, void>()("emit");
+
+type ResourceOp = {
+  readonly open: Kyoot<unknown, any>;
+  readonly close: (r: any) => Kyoot<unknown, any>;
+};
+
+const ResFx = effect<ResourceOp, unknown>()("resource");
+
+const acquireRes = <R>(open: Kyoot<R, any>, close: (r: R) => unknown): Kyoot<R, any> =>
+  ResFx({ open: open as never, close: Kyoot.lift(close) as never }) as never;
+
+const runRes = (k: Kyoot<any, any>): Kyoot<any, {}> =>
+  Kyoot.gen(function* () {
+    const finalizers: Array<() => unknown> = [];
+    const finalize = (): Kyoot<unknown, any> =>
+      Kyoot.gen(function* () {
+        let failed: { defect: unknown } | undefined;
+        const record = (defect: unknown): Kyoot<void, {}> => (
+          (failed ??= { defect }),
+          Kyoot.succeed(undefined)
+        );
+        for (let i = finalizers.length - 1; i >= 0; i--) {
+          let r: unknown;
+          try {
+            r = finalizers[i]!();
+          } catch (defect) {
+            record(defect);
+            continue;
+          }
+          if (Kyoot.isKyoot(r)) yield* r.pipe(Kyoot.catchDefect(record));
+        }
+        if (failed !== undefined) throw failed.defect;
+      }) as never;
+    const scope = k.pipe(
+      ResFx.control((_res, resume) =>
+        resume.with(
+          _res.open.map((r) => {
+            finalizers.push(() => _res.close(r));
+            return r;
+          }) as never,
+        ),
+      ),
+    );
+    return yield* scope.pipe(Kyoot.ensuring(finalize()));
+  }) as never;
+
+const Resource = { acquire: acquireRes, run: runRes, intercept: ResFx.intercept };
 
 test("map keeps a returned Kyoot as a value", () => {
   const nested = Kyoot.runSync(Kyoot.succeed(1).map((x) => Kyoot.succeed(x + 1)));
@@ -337,12 +442,23 @@ test("an intercept keeps its state in a closure made per run", () => {
   assert.deepEqual(Kyoot.runSync(piped), ["a#3", "a#3", "b#4"]);
 });
 
+const virtualClock = (k: Kyoot<any, any>): Kyoot<any, {}> =>
+  Kyoot.gen(function* () {
+    let elapsed = 0;
+    const a = yield* k.pipe(
+      Clock.sleep.handle((ms) => {
+        elapsed += ms;
+      }),
+    );
+    return [a, elapsed] as const;
+  }) as never;
+
 test("Clock, Log, and Random intercept: scale time, redact, fix the dice", () => {
-  const fast = Clock.intercept({ sleep: (ms, next) => next(ms / 10) });
+  const fast = Clock.sleep.intercept((ms, next) => next(ms / 10));
   const redact = Log.intercept((e, next) =>
     next({ ...e, message: e.message.replace(/\d{4}/g, "****") }),
   );
-  const loaded = Random.intercept(() => 0.5);
+  const loaded = RandFx.intercept(() => 0.5);
   const program = Kyoot.gen(function* () {
     yield* Clock.sleep(1000);
     yield* Log.info("card 4242");
@@ -353,7 +469,7 @@ test("Clock, Log, and Random intercept: scale time, redact, fix the dice", () =>
     redact,
     loaded,
     Log.collect,
-    Clock.virtual,
+    virtualClock,
     Kyoot.runSync,
   );
   assert.equal(n, 3);
@@ -361,21 +477,21 @@ test("Clock, Log, and Random intercept: scale time, redact, fix the dice", () =>
   assert.equal(elapsed, 100);
 });
 
-test("Clock.intercept caps real sleeps under runPromise", async () => {
-  const capped = Clock.intercept({ sleep: (ms, next) => next(Math.min(ms, 1)) });
-  const start = Date.now();
-  await Async.runPromise(Clock.sleep(10_000).pipe(capped));
-  assert.ok(Date.now() - start < 1000);
+test("Clock.sleep.intercept caps sleeps under Sim", () => {
+  const capped = Clock.sleep.intercept((ms, next) => next(Math.min(ms, 1)));
+  const r = Sim.run(Clock.sleep(10_000).pipe(capped), { seed: 0 });
+  assert.deepEqual(r.exit, { ok: true, value: undefined });
+  assert.equal(r.now, 1);
 });
 
 test("Emit intercept rewrites values", () => {
-  const double = Emit.intercept((e: number, next) => next(e * 2));
+  const double = EmitFx.intercept((e: number, next) => next(e * 2));
   const program = Kyoot.gen(function* () {
-    yield* Emit.value(1);
-    yield* Emit.value(2);
+    yield* EmitFx(1);
+    yield* EmitFx(2);
     return yield* Kyoot.sync(() => 40);
   });
-  const [v, emitted] = program.pipe(double, Emit.collect, Kyoot.runSync);
+  const [v, emitted] = program.pipe(double, collectVoid<number>(EmitFx.handle), Kyoot.runSync);
   assert.deepEqual([v, emitted], [40, [2, 4]]);
 });
 
@@ -390,19 +506,26 @@ test("Fail.intercept sees a failure on its way out and passes it on", () => {
   assert.equal(logs[0]?.message, "boom");
 });
 
-test("Env intercept wraps the service the handler outside provides", () => {
-  const Db = Env.tag<{ find(id: string): string }>()("db");
-  const loud = Db.intercept((_, next) =>
-    next().map((db) => ({ find: (id: string) => db.find(id).toUpperCase() })),
+test("a local env intercept wraps the handler the outside provides", () => {
+  const DbFx = effect<void, { find(id: string): string }>()("env/db");
+  const loud = DbFx.intercept((_, next) =>
+    next(undefined).map((db) => ({ find: (id: string) => db.find(id).toUpperCase() })),
   );
   const program = Kyoot.gen(function* () {
-    return (yield* Db).find("1");
+    return (yield* DbFx()).find("1");
   });
-  assert.equal(program.pipe(loud, Db.provide({ find: () => "ada" }), Kyoot.runSync), "ADA");
+  assert.equal(
+    program.pipe(
+      loud,
+      DbFx.handle(() => ({ find: () => "ada" })),
+      Kyoot.runSync,
+    ),
+    "ADA",
+  );
 });
 
 test("Var intercept validates a set; the failure lands at the set", () => {
-  const Balance = Var.tag<number>()("balance");
+  const Balance = makeVar<number>("balance");
   class Negative {
     readonly _tag = "Negative";
   }
@@ -435,14 +558,16 @@ test("Resource intercept sees each acquisition and can wrap its open", () => {
   assert.deepEqual(events, ["acquire", "opened a", "acquire", "opened b", "close b", "close a"]);
 });
 
-test("Async intercept sees promise ops; fork and join are effects of their own", async () => {
+test("a fork is an effect of its own: intercepting it counts forks, not joins", () => {
   let ops = 0;
-  const count = Async.intercept((op, next) => (ops++, next(op)));
+  const ForkFx = effect<ForkRequest, FiberHandle<unknown, unknown>>()("fiber/fork");
+  const count = ForkFx.intercept((_payload, next) => (ops++, next(_payload)));
   const program = Kyoot.gen(function* () {
     const fiber = yield* Fiber.fork(Kyoot.succeed(1));
-    return (yield* Fiber.join(fiber)) + (yield* Async.fromPromise(() => Promise.resolve(1)));
+    return (yield* Fiber.join(fiber)) + 1;
   });
-  assert.equal(await Async.runPromise(program.pipe(count)), 2);
+  const r = Sim.run(program.pipe(count), { seed: 0 });
+  assert.deepEqual(r.exit, { ok: true, value: 2 });
   assert.equal(ops, 1);
 });
 
@@ -471,23 +596,21 @@ test("resume.with computes the answer at the op, so a throw lands where the op w
   assert.equal(Kyoot.runSync(Parse("42").pipe(parse)), 42);
 });
 
-test("service handles a group of effects over shared state", () => {
-  const Store = service("store", {
-    get: effect<void, number>(),
-    put: effect<number, void>(),
-  });
-  let total = 0;
+test("two effects over shared state handle independently", () => {
+  const Get = effect<void, number>()("store/get");
+  const Put = effect<number, void>()("store/put");
+  const store = new Map<string, number>();
   const program = Kyoot.gen(function* () {
-    yield* Store.put(2);
-    yield* Store.put(3);
-    return yield* Store.get();
+    yield* Put(2);
+    yield* Put(3);
+    return yield* Get();
   });
   assert.equal(
     Kyoot.runSync(
       program.pipe(
-        Store.handle({
-          get: () => total,
-          put: (n) => void (total += n),
+        Get.handle(() => store.get("total") ?? 0),
+        Put.handle((n) => {
+          store.set("total", (store.get("total") ?? 0) + n);
         }),
       ),
     ),
@@ -529,7 +652,7 @@ test("generator callbacks work uniformly in handle, intercept, control, catchAll
 
   assert.equal(value, "recovered");
   assert.deepEqual(
-    logs.map((l) => l.message),
+    logs.map((l: LogEntry) => l.message),
     ["before:db", "handle:db!", "after:bad", "caught:boom", "close:db"],
   );
 });
@@ -554,13 +677,13 @@ test("Kyoot.perRun and Kyoot.defer isolate state per run across handle and inter
   assert.equal(Kyoot.runSync(deferred), 1);
 });
 
-test("void-answering effects provide collect and discard directly", () => {
+test("void effects can be collected and discarded with local helpers", () => {
   const Audit = effect<string, void>()("audit");
   const prog = Kyoot.gen(function* () {
     yield* Audit("a");
     yield* Audit("b");
     return 42;
   });
-  assert.deepEqual(Kyoot.runSync(prog.pipe(Audit.collect)), [42, ["a", "b"]]);
-  assert.equal(Kyoot.runSync(prog.pipe(Audit.discard)), 42);
+  assert.deepEqual(Kyoot.runSync(prog.pipe(collectVoid<string>(Audit.handle))), [42, ["a", "b"]]);
+  assert.equal(Kyoot.runSync(prog.pipe(Audit.handle(() => undefined))), 42);
 });

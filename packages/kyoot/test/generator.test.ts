@@ -1,15 +1,60 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { effect, Kyoot } from "../src/index.ts";
-import * as Fail from "../src/effects/fail.ts";
-import * as Resource from "../src/effects/resource.ts";
-import * as Async from "../src/async/index.ts";
-import * as Fiber from "../src/async/fiber.ts";
+import { Clock, effect, Fail, Fiber, Kyoot } from "../src/index.ts";
+import * as Sim from "../src/sim/index.ts";
 
 const Stop = effect<string, never>()("stop");
 const Hold = effect<undefined, undefined>()("hold");
 const Missing = effect<undefined, never>()("missing");
 const Cleanup = effect<undefined, undefined>()("cleanup");
+
+// Local stand-in for the deleted Resource module, built on effect() + ensuring.
+type ResourceOp = {
+  readonly open: Kyoot<unknown, any>;
+  readonly close: (r: any) => Kyoot<unknown, any>;
+};
+
+const ResFx = effect<ResourceOp, unknown>()("resource");
+
+const acquireRes = <R>(open: Kyoot<R, any>, close: (r: R) => unknown): Kyoot<R, any> =>
+  ResFx({ open: open as never, close: Kyoot.lift(close) as never }) as never;
+
+const runRes = (k: Kyoot<any, any>): Kyoot<any, {}> =>
+  Kyoot.gen(function* () {
+    const finalizers: Array<() => unknown> = [];
+    const finalize = (): Kyoot<unknown, any> =>
+      Kyoot.gen(function* () {
+        let failed: { defect: unknown } | undefined;
+        const record = (defect: unknown): Kyoot<void, {}> => (
+          (failed ??= { defect }),
+          Kyoot.succeed(undefined)
+        );
+        for (let i = finalizers.length - 1; i >= 0; i--) {
+          let r: unknown;
+          try {
+            r = finalizers[i]!();
+          } catch (defect) {
+            record(defect);
+            continue;
+          }
+          if (Kyoot.isKyoot(r)) yield* r.pipe(Kyoot.catchDefect(record));
+        }
+        if (failed !== undefined) throw failed.defect;
+      }) as never;
+    const scope = k.pipe(
+      ResFx.control((_res, resume) =>
+        resume.with(
+          _res.open.map((r) => {
+            finalizers.push(() => _res.close(r));
+            return r;
+          }) as never,
+        ),
+      ),
+    );
+    return yield* scope.pipe(Kyoot.ensuring(finalize()));
+  }) as never;
+
+const Resource = { acquire: acquireRes, run: runRes, intercept: ResFx.intercept };
 
 test("generator: finally runs when Fail.run drops the continuation", () => {
   const events: string[] = [];
@@ -213,13 +258,13 @@ test("generator: an unhandled effect at the edge closes the frame", () => {
   assert.deepEqual(events, ["finally"]);
 });
 
-test("generator: finally runs when a fiber is interrupted", async () => {
+test("generator: finally runs when a fiber is interrupted", () => {
   const events: string[] = [];
   const prog = Kyoot.gen(function* () {
     const fiber = yield* Fiber.fork(
       Kyoot.gen(function* () {
         try {
-          yield* Async.never;
+          yield* Clock.sleep(10_000);
         } finally {
           events.push("finally");
         }
@@ -228,8 +273,8 @@ test("generator: finally runs when a fiber is interrupted", async () => {
     yield* Fiber.interrupt(fiber);
     return yield* Fiber.wait(fiber);
   });
-  const r = await Async.runPromise(prog);
-  assert.equal(!r.ok && r.cause._tag, "Interrupted");
+  const r = Sim.run(prog, { seed: 0 });
+  assert.deepEqual(r.exit, { ok: true, value: { ok: false, cause: { _tag: "Interrupted" } } });
   assert.deepEqual(events, ["finally"]);
 });
 

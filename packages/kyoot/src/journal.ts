@@ -1,5 +1,4 @@
 import type { AnyKyoot, Kyoot } from "./model.ts";
-import { guarded } from "./sim/guard.ts";
 import { type Done, step as start } from "./step.ts";
 import type { Answer, Payload, Row } from "./types.ts";
 
@@ -19,8 +18,6 @@ export type Entry =
   | { readonly key: string; readonly payload: unknown; readonly kind: "cancel" };
 
 export interface Options {
-  readonly guard?: boolean;
-
   readonly same?: (key: string, now: unknown, recorded: unknown) => boolean;
 }
 
@@ -168,7 +165,7 @@ export function step<A, S extends Row>(
   options: Options = {},
 ): JournalStep<A, S> {
   const same = options.same ?? sameJson;
-  const run: Run = options.guard === false ? (f) => f() : (f) => guarded(f, "a journaled step");
+  const run: Run = (f) => f();
   return run(() => {
     let s = start(program as AnyKyoot) as AnyStep;
     for (let i = 0; i < journal.length; i++) {

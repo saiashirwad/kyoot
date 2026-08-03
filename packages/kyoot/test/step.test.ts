@@ -2,10 +2,45 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { drive } from "../examples/step.ts";
 import { effect, Kyoot } from "../src/index.ts";
-import * as Var from "../src/effects/var.ts";
+import type { MergeAll, Row } from "../src/index.ts";
 
 const Ask = effect<string, number>()("ask");
 const Tidy = effect<string, void>()("tidy");
+
+// Local stand-in for the deleted Var module, built on effect().
+const makeVar = <V, const Id extends string = string>(id: Id) => {
+  const getFx = effect<void, V>()(`var/${id}/get`);
+  const setFx = effect<V, void>()(`var/${id}/set`);
+  const updateFx = effect<(value: V) => V, void>()(`var/${id}/update`);
+  const run =
+    (initial: V) =>
+    <A, S extends Row>(
+      k: Kyoot<A, S>,
+    ): Kyoot<
+      readonly [A, V],
+      MergeAll<Omit<S, `var/${Id}/get` | `var/${Id}/set` | `var/${Id}/update`>>
+    > =>
+      Kyoot.gen(function* () {
+        let value = initial;
+        let scoped: Kyoot<A, any> = k as Kyoot<A, any>;
+        scoped = getFx.handle(() => value)(scoped) as Kyoot<A, any>;
+        scoped = setFx.handle((v) => {
+          value = v;
+        })(scoped) as Kyoot<A, any>;
+        scoped = updateFx.handle((f) => {
+          value = f(value);
+        })(scoped) as Kyoot<A, any>;
+        const a = yield* scoped;
+        return [a, value] as const;
+      }) as never;
+  return {
+    get: getFx(),
+    set: setFx,
+    update: updateFx,
+    intercept: { get: getFx.intercept, set: setFx.intercept, update: updateFx.intercept },
+    run,
+  };
+};
 
 const pending = <T extends { readonly done: boolean }>(step: T) => {
   assert.equal(step.done, false);
@@ -14,7 +49,7 @@ const pending = <T extends { readonly done: boolean }>(step: T) => {
 
 test("step: a program with nothing left to handle is done at once", () => {
   assert.deepEqual(Kyoot.step(Kyoot.succeed(1)), { done: true, value: 1 });
-  const Count = Var.tag<number>()("count");
+  const Count = makeVar<number>("count");
   const counted = Count.update((n) => n + 1).pipe(Count.run(1));
   assert.deepEqual(Kyoot.step(counted), { done: true, value: [undefined, 2] });
 });
@@ -31,7 +66,7 @@ test("step: a pending step names the effect, and resume answers it", () => {
 });
 
 test("step: handlers inside the program keep their state across suspensions", () => {
-  const Count = Var.tag<number>()("count");
+  const Count = makeVar<number>("count");
   const program = Kyoot.gen(function* () {
     yield* Count.set(yield* Ask("first"));
     yield* Count.update((n) => n + 1);

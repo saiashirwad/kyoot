@@ -1,14 +1,11 @@
-import { effect, Kyoot, service, type Row } from "../../src/index.ts";
-import * as Async from "../../src/async/index.ts";
-import * as Fiber from "../../src/async/fiber.ts";
+import { effect, Fiber, Kyoot, type Row } from "../../src/index.ts";
 import * as Sim from "../../src/sim/index.ts";
 
-const Db = service("db", {
-  get: effect<string, number>(),
-  set: effect<{ key: string; value: number }, void>(),
-
-  cas: effect<{ key: string; expected: number; value: number }, boolean>(),
-});
+const Db = {
+  get: effect<string, number>()("db/get"),
+  set: effect<{ key: string; value: number }, void>()("db/set"),
+  cas: effect<{ key: string; expected: number; value: number }, boolean>()("db/cas"),
+};
 const Charge = effect<{ fan: string; cents: number }, void>()("payments/charge");
 
 export const buyTicket = (fan: string) =>
@@ -48,41 +45,15 @@ export const withStore = <A, S extends Row>(program: Kyoot<A, S>) =>
     const charged: string[] = [];
     return program
       .pipe(
-        Db.handle({
-          get: (key) => db.get(key) ?? 0,
-          set: ({ key, value }) => void db.set(key, value),
-          cas: ({ key, expected, value }) => db.get(key) === expected && (db.set(key, value), true),
-        }),
+        Db.get.handle((key) => db.get(key) ?? 0),
+        Db.set.handle(({ key, value }) => void db.set(key, value)),
+        Db.cas.handle(
+          ({ key, expected, value }) => db.get(key) === expected && (db.set(key, value), true),
+        ),
         Charge.handle(({ fan }) => void charged.push(fan)),
       )
       .map((value) => ({ value, charged }));
   });
-
-export const live = () => {
-  const db = new Map([["tickets", 1]]);
-  const charged: string[] = [];
-  const io = <A>(f: () => A) =>
-    Async.fromPromise(() => new Promise<A>((resolve) => setTimeout(() => resolve(f()), 1)));
-  const handlers = <A, S extends Row>(k: Kyoot<A, S>) =>
-    k.pipe(
-      Db.handle({
-        get: (key) => io(() => db.get(key) ?? 0),
-        set: ({ key, value }) => io(() => void db.set(key, value)),
-        cas: ({ key, expected, value }) =>
-          io(() => db.get(key) === expected && (db.set(key, value), true)),
-      }),
-      Charge.handle(({ fan }) => io(() => void charged.push(fan))),
-    );
-  return { charged, handlers };
-};
-
-export const runLive = async (options: { readonly safely?: boolean } = {}) => {
-  const { charged, handlers } = live();
-  const value = options.safely
-    ? await Async.runPromise(atTheSameTimeSafely.pipe(handlers))
-    : await Async.runPromise(atTheSameTime.pipe(handlers));
-  return { value, charged };
-};
 
 export const noOversell = (r: Sim.SimResult<{ readonly charged: readonly string[] }, unknown>) =>
   !r.exit.ok ||
@@ -126,15 +97,5 @@ if (import.meta.main) {
   const ms = (performance.now() - t0).toFixed(0);
   console.log(
     `4. With compare-and-set: ${fixed.ok ? `all ${fixed.runs} schedules pass` : `seed ${fixed.seed} fails`} (${ms}ms)`,
-  );
-
-  const racy = await runLive();
-  const safe = await runLive({ safely: true });
-  console.log(`\n5. The same programs under runPromise, with live handlers:`);
-  console.log(
-    `   two fans at once:  ${JSON.stringify(racy.value)}, charged ${racy.charged.join(", ")}`,
-  );
-  console.log(
-    `   compare-and-set:   ${JSON.stringify(safe.value)}, charged ${safe.charged.join(", ")}`,
   );
 }

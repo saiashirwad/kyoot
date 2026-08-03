@@ -1,9 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { effect, Kyoot } from "../src/index.ts";
-import * as Fail from "../src/effects/fail.ts";
-import * as Async from "../src/async/index.ts";
-import * as Fiber from "../src/async/fiber.ts";
+import { effect, Fail, Fiber, Kyoot } from "../src/index.ts";
+import * as Sim from "../src/sim/index.ts";
 
 const Ask = effect<string, string>()("ask");
 const Other = effect<string, string>()("other");
@@ -109,7 +107,7 @@ test("cancel mid-stack: cleanup sees only the handlers still below it", () => {
   assert.deepEqual(seen, ["inner cleanup@inner", "outer cleanup@outer"]);
 });
 
-test("a fiber forked from handler code is handled by its own handlers", async () => {
+test("a fiber forked from handler code is handled by its own handlers", () => {
   const program = Poke().pipe(
     answer("masked"),
     Poke.handle(() =>
@@ -120,5 +118,5 @@ test("a fiber forked from handler code is handled by its own handlers", async ()
     ),
     answer("outer"),
   );
-  assert.equal(await Async.runPromise(program), "fiber@fiber");
+  assert.deepEqual(Sim.run(program, { seed: 0 }).exit, { ok: true, value: "fiber@fiber" });
 });

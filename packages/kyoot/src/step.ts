@@ -1,39 +1,43 @@
+import { nameOfKey } from "./model.ts";
 import type { AnyKyoot, Kyoot } from "./model.ts";
 import { openSession, type Answer as SessionAnswer, type Session, type Turn } from "./session.ts";
-import type { Answer, Only, Payload, Row } from "./types.ts";
+import type { AnswerOf, AnyOp, NameOf, OnlyU, PayloadOf, Row, TokenOf } from "./types.ts";
 
 export interface Done<A> {
   readonly done: true;
   readonly value: A;
 }
 
-interface PendingAt<A, S extends Row, K extends keyof S> extends Disposable {
+interface PendingAt<A, S extends Row, O extends AnyOp> extends Disposable {
   readonly done: false;
-  readonly key: K;
-  readonly payload: Payload<S, K>;
-  resume(value: Answer<S, K>): Step<A, S>;
+  readonly _id: TokenOf<O>;
+  readonly key: NameOf<O>;
+  readonly payload: PayloadOf<O>;
+  resume(value: AnswerOf<O>): Step<A, S>;
 
-  resumeWith(program: Kyoot<Answer<S, K>, S>): Step<A, S>;
+  resumeWith(program: Kyoot<AnswerOf<O>, S>): Step<A, S>;
   raise(error: unknown): Step<A, S>;
   cancel(): Step<undefined, S>;
 }
 
-export type Pending<A, S extends Row> = { [K in keyof S]: PendingAt<A, S, K> }[keyof S];
+export type Pending<A, S extends Row> = S extends unknown ? PendingAt<A, S, S> : never;
 
-export type Step<A, S extends Row = {}> = Done<A> | Pending<A, S>;
+export type Step<A, S extends Row = never> = Done<A> | Pending<A, S>;
 
 type AnyStep = Done<unknown> | PendingHandle;
 
 class PendingHandle implements Disposable {
   readonly done = false;
-  readonly key: PropertyKey;
+  readonly _id: PropertyKey;
+  readonly key: string;
   readonly payload: unknown;
   private used = false;
   private readonly session: Session<any>;
 
-  constructor(session: Session<any>, key: PropertyKey, payload: unknown) {
+  constructor(session: Session<any>, token: PropertyKey, payload: unknown) {
     this.session = session;
-    this.key = key;
+    this._id = token;
+    this.key = nameOfKey(token);
     this.payload = payload;
   }
 
@@ -84,14 +88,14 @@ export function step<A, S extends Row>(k: Kyoot<A, S>): Step<A, S> {
   return toStep(s, s.start()) as Step<A, S>;
 }
 
-export function runSync<A, S extends Row>(k: Kyoot<A, S> & Only<S>): A {
+export function runSync<A, S extends Row>(k: Kyoot<A, S> & OnlyU<S>): A {
   const s = openSession(k as AnyKyoot);
   const t = s.start();
   if (t.outcome === "done") return t.value as A;
   if (t.outcome === "suspended" || t.outcome === "preempted") {
-    const key = t.key;
+    const display = nameOfKey(t.key);
     s[Symbol.dispose]();
-    throw new Error(`runSync encountered unhandled effect '${String(key)}'`);
+    throw new Error(`runSync encountered unhandled effect '${display}'`);
   }
   throw new Error("runSync yielded unexpectedly");
 }

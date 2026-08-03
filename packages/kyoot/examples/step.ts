@@ -6,7 +6,8 @@ type Event =
   | { readonly type: "paid" }
   | { readonly type: "cancel" };
 
-const Recv = effect<void, Event>()("recv");
+const RecvId = Symbol("recv");
+const Recv = effect<void, Event>()(RecvId, "recv");
 const recv = Recv();
 
 const shopping = Kyoot.gen(function* () {

@@ -3,9 +3,12 @@ import { test } from "node:test";
 import { effect, Fail, Fiber, Kyoot } from "../src/index.ts";
 import * as Sim from "../src/sim/index.ts";
 
-const Ask = effect<string, string>()("ask");
-const Other = effect<string, string>()("other");
-const Poke = effect<void, string>()("poke");
+const AskId = Symbol("ask");
+const Ask = effect<string, string>()(AskId, "ask");
+const OtherId = Symbol("other");
+const Other = effect<string, string>()(OtherId, "other");
+const PokeId = Symbol("poke");
+const Poke = effect<void, string>()(PokeId, "poke");
 
 const answer = (name: string) => Ask.handle((q) => Kyoot.succeed(`${q}@${name}`));
 

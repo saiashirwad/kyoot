@@ -2,18 +2,23 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { makeHandler, makeOp, op, succeed } from "../src/core.ts";
 import { Clock, effect, Fail, Fiber, Kyoot, Random } from "../src/index.ts";
-import type { Fiber as FiberHandle, ForkRequest, MergeAll, Op, Row } from "../src/index.ts";
+import { FORK_ID } from "../src/kernel.ts";
+import { RANDOM_ID } from "../src/random.ts";
+import type { Fiber as FiberHandle, ForkRequest, Row } from "../src/index.ts";
 import * as Sim from "../src/sim/index.ts";
 
 // Local stand-ins for the deleted effect modules, built on effect().
 
 type LogEntry = { readonly level: "debug" | "info" | "warn" | "error"; readonly message: string };
 
-const LogFx = effect<LogEntry, void>()("log");
+const LogFxId = Symbol("log");
+const LogFx = effect<LogEntry, void>()(LogFxId, "log");
 
 const collectVoid =
-  <P>(handle: (onOp: (payload: P) => Kyoot<void, {}>) => (k: Kyoot<any, any>) => Kyoot<any, any>) =>
-  (k: Kyoot<any, any>): Kyoot<any, {}> =>
+  <P>(
+    handle: (onOp: (payload: P) => Kyoot<void, never>) => (k: Kyoot<any, any>) => Kyoot<any, any>,
+  ) =>
+  (k: Kyoot<any, any>): Kyoot<any, never> =>
     Kyoot.gen(function* () {
       const seen: P[] = [];
       const a = yield* k.pipe(
@@ -36,19 +41,28 @@ const Log = {
   collect: collectVoid<LogEntry>(LogFx.handle),
 };
 
-const RandFx = effect<void, number>()("random");
+// Shares Random's token, so intercepting it fixes Random.int/next.
+const RandFx = effect<void, number>()(RANDOM_ID, "random");
 
 const makeVar = <V, const Id extends string = string>(id: Id) => {
-  const getFx = effect<void, V>()(`var/${id}/get`);
-  const setFx = effect<V, void>()(`var/${id}/set`);
-  const updateFx = effect<(value: V) => V, void>()(`var/${id}/update`);
+  const getId = Symbol(`var/${id}/get`);
+  const getFx = effect<void, V>()(getId, `var/${id}/get`);
+  const setId = Symbol(`var/${id}/set`);
+  const setFx = effect<V, void>()(setId, `var/${id}/set`);
+  const updateId = Symbol(`var/${id}/update`);
+  const updateFx = effect<(value: V) => V, void>()(updateId, `var/${id}/update`);
   const run =
     (initial: V) =>
     <A, S extends Row>(
       k: Kyoot<A, S>,
     ): Kyoot<
       readonly [A, V],
-      MergeAll<Omit<S, `var/${Id}/get` | `var/${Id}/set` | `var/${Id}/update`>>
+      Exclude<
+        S,
+        | { readonly _id: { readonly _name: `var/${Id}/get` } }
+        | { readonly _id: { readonly _name: `var/${Id}/set` } }
+        | { readonly _id: { readonly _name: `var/${Id}/update` } }
+      >
     > =>
       Kyoot.gen(function* () {
         let value = initial;
@@ -78,25 +92,27 @@ const makeVar = <V, const Id extends string = string>(id: Id) => {
 
 const Count = makeVar<number>("count");
 
-const EmitFx = effect<number, void>()("emit");
+const EmitFxId = Symbol("emit");
+const EmitFx = effect<number, void>()(EmitFxId, "emit");
 
 type ResourceOp = {
   readonly open: Kyoot<unknown, any>;
   readonly close: (r: any) => Kyoot<unknown, any>;
 };
 
-const ResFx = effect<ResourceOp, unknown>()("resource");
+const ResFxId = Symbol("resource");
+const ResFx = effect<ResourceOp, unknown>()(ResFxId, "resource");
 
 const acquireRes = <R>(open: Kyoot<R, any>, close: (r: R) => Kyoot<unknown, any>): Kyoot<R, any> =>
   ResFx({ open: open as never, close: close as never }) as never;
 
-const runRes = (k: Kyoot<any, any>): Kyoot<any, {}> =>
+const runRes = (k: Kyoot<any, any>): Kyoot<any, never> =>
   Kyoot.gen(function* () {
     const finalizers: Array<() => unknown> = [];
     const finalize = (): Kyoot<unknown, any> =>
       Kyoot.gen(function* () {
         let failed: { defect: unknown } | undefined;
-        const record = (defect: unknown): Kyoot<void, {}> => (
+        const record = (defect: unknown): Kyoot<void, never> => (
           (failed ??= { defect }),
           Kyoot.succeed(undefined)
         );
@@ -225,7 +241,8 @@ test("runSync on an unhandled effect fails loudly at runtime", () => {
 });
 
 test("a continuation dropped by its handler cannot be resumed later", () => {
-  const Ask = effect<string, number>()("ask");
+  const AskId = Symbol("ask");
+  const Ask = effect<string, number>()(AskId, "ask");
   let saved: ((n: number) => Kyoot<never>) | undefined;
   const k = Kyoot.gen(function* () {
     return yield* Ask("n");
@@ -243,7 +260,8 @@ test("a continuation dropped by its handler cannot be resumed later", () => {
 });
 
 test("a resume token discarded by its handler cannot be run later", () => {
-  const Ask = effect<string, number>()("ask");
+  const AskId = Symbol("ask");
+  const Ask = effect<string, number>()(AskId, "ask");
   let token: Kyoot<never> | undefined;
   const k = Kyoot.gen(function* () {
     return yield* Ask("n");
@@ -273,7 +291,8 @@ test("resuming ends the handler's program: code after a resume never runs", () =
 });
 
 test("a resume saved from one operation cannot answer a later operation", () => {
-  const Ask = effect<string, number>()("ask");
+  const AskId = Symbol("ask");
+  const Ask = effect<string, number>()(AskId, "ask");
   let saved: ((n: number) => Kyoot<never>) | undefined;
   let calls = 0;
   const k = Kyoot.gen(function* () {
@@ -291,7 +310,8 @@ test("a resume saved from one operation cannot answer a later operation", () => 
 });
 
 test("a resume.with saved from one operation cannot answer a later operation", () => {
-  const Ask = effect<string, number>()("ask");
+  const AskId = Symbol("ask");
+  const Ask = effect<string, number>()(AskId, "ask");
   let saved: { with: (k: Kyoot<number>) => Kyoot<never> } | undefined;
   let calls = 0;
   const k = Kyoot.gen(function* () {
@@ -309,7 +329,8 @@ test("a resume.with saved from one operation cannot answer a later operation", (
 });
 
 test("a resume token saved from one operation cannot answer a later operation", () => {
-  const Ask = effect<string, number>()("ask");
+  const AskId = Symbol("ask");
+  const Ask = effect<string, number>()(AskId, "ask");
   let token: Kyoot<never> | undefined;
   let calls = 0;
   const k = Kyoot.gen(function* () {
@@ -327,7 +348,8 @@ test("a resume token saved from one operation cannot answer a later operation", 
 });
 
 test("a resume.with token saved from one operation cannot answer a later operation", () => {
-  const Ask = effect<string, number>()("ask");
+  const AskId = Symbol("ask");
+  const Ask = effect<string, number>()(AskId, "ask");
   let token: Kyoot<never> | undefined;
   let calls = 0;
   const k = Kyoot.gen(function* () {
@@ -345,7 +367,8 @@ test("a resume.with token saved from one operation cannot answer a later operati
 });
 
 test("a continuation held past its op still answers that op", () => {
-  const Ask = effect<string, number>()("ask");
+  const AskId = Symbol("ask");
+  const Ask = effect<string, number>()(AskId, "ask");
   let calls = 0;
   const k = Kyoot.gen(function* () {
     return [yield* Ask("a"), yield* Ask("b")];
@@ -398,7 +421,8 @@ test("a throw inside onOp is a defect raised where the handler is installed", ()
 test("a throw inside a handle callback is a defect raised where the handler is installed", () => {
   const boom = new Error("boom");
   const events: string[] = [];
-  const Ask = effect<string, number>()("ask/handle-throw");
+  const AskId = Symbol("ask/handle-throw");
+  const Ask = effect<string, number>()(AskId, "ask/handle-throw");
   const body = Kyoot.gen(function* () {
     try {
       yield* Ask("n");
@@ -409,7 +433,7 @@ test("a throw inside a handle callback is a defect raised where the handler is i
     }
   });
   const handled = body.pipe(
-    Ask.handle((): Kyoot<never, {}> => {
+    Ask.handle((): Kyoot<never, never> => {
       throw boom;
     }),
   );
@@ -419,14 +443,16 @@ test("a throw inside a handle callback is a defect raised where the handler is i
 });
 
 test("resume.with continues the program at the op, where its own handlers see it", () => {
-  const Fetch = effect<string, string, { fail: Op<string, never> }>()("fetch");
+  const FetchId = Symbol("fetch");
+  const Fetch = effect<string, string, Fail.FailRow<string>>()(FetchId, "fetch");
   const program = Fetch("a").pipe(Fail.catchAll((e: string) => Kyoot.succeed(`caught ${e}`)));
   const failing = Fetch.handle((url) => Fail.fail(`no ${url}`));
   assert.equal(Kyoot.runSync(program.pipe(failing)), "caught no a");
 });
 
 test("intercept answers some ops and performs the rest for the handler outside", () => {
-  const Fetch = effect<string, string>()("fetch");
+  const FetchId = Symbol("fetch");
+  const Fetch = effect<string, string>()(FetchId, "fetch");
   const cache = Fetch.intercept((url, next) =>
     url === "hot" ? Kyoot.succeed("cached") : next(url),
   );
@@ -438,7 +464,8 @@ test("intercept answers some ops and performs the rest for the handler outside",
 });
 
 test("stacked intercepts each see the op once, innermost first", () => {
-  const Ask = effect<string, string>()("ask");
+  const AskId = Symbol("ask");
+  const Ask = effect<string, string>()(AskId, "ask");
   const seen: string[] = [];
   const tag = (name: string) => Ask.intercept((q, next) => (seen.push(name), next(`${q}>${name}`)));
   const k = Ask("q").pipe(
@@ -452,8 +479,9 @@ test("stacked intercepts each see the op once, innermost first", () => {
 });
 
 test("an intercept keeps its state in a closure made per run", () => {
-  const Fetch = effect<string, string>()("fetch");
-  const memo = <A, S extends Row & { fetch?: Op<string, string> }>(k: Kyoot<A, S>) =>
+  const FetchId = Symbol("fetch");
+  const Fetch = effect<string, string>()(FetchId, "fetch");
+  const memo = <A, S extends Row>(k: Kyoot<A, S>) =>
     Kyoot.gen(function* () {
       const cache = new Map<string, string>();
       return yield* k.pipe(
@@ -475,7 +503,7 @@ test("an intercept keeps its state in a closure made per run", () => {
   assert.deepEqual(Kyoot.runSync(piped), ["a#3", "a#3", "b#4"]);
 });
 
-const virtualClock = (k: Kyoot<any, any>): Kyoot<any, {}> =>
+const virtualClock = (k: Kyoot<any, any>): Kyoot<any, never> =>
   Kyoot.gen(function* () {
     let elapsed = 0;
     const a = yield* k.pipe(
@@ -544,7 +572,8 @@ test("Fail.intercept sees a failure on its way out and passes it on", () => {
 });
 
 test("a local env intercept wraps the handler the outside provides", () => {
-  const DbFx = effect<void, { find(id: string): string }>()("env/db");
+  const DbFxId = Symbol("env/db");
+  const DbFx = effect<void, { find(id: string): string }>()(DbFxId, "env/db");
   const loud = DbFx.intercept((_, next) =>
     next(undefined).map((db) => ({ find: (id: string) => db.find(id).toUpperCase() })),
   );
@@ -599,7 +628,8 @@ test("Resource intercept sees each acquisition and can wrap its open", () => {
 
 test("a fork is an effect of its own: intercepting it counts forks, not joins", () => {
   let ops = 0;
-  const ForkFx = effect<ForkRequest, FiberHandle<unknown, unknown>>()("fiber/fork");
+  // Shares the kernel fork token, so intercepting it sees Fiber.fork ops.
+  const ForkFx = effect<ForkRequest, FiberHandle<unknown, unknown>>()(FORK_ID, "fiber/fork");
   const count = ForkFx.intercept((_payload, next) => (ops++, next(_payload)));
   const program = Kyoot.gen(function* () {
     const fiber = yield* Fiber.fork(Kyoot.succeed(1));
@@ -611,7 +641,8 @@ test("a fork is an effect of its own: intercepting it counts forks, not joins", 
 });
 
 test("resume.with computes the answer at the op, so a throw lands where the op was performed", () => {
-  const Parse = effect<string, number>()("parse");
+  const ParseId = Symbol("parse");
+  const Parse = effect<string, number>()(ParseId, "parse");
   const events: string[] = [];
   const program = Kyoot.gen(function* () {
     try {
@@ -636,8 +667,10 @@ test("resume.with computes the answer at the op, so a throw lands where the op w
 });
 
 test("two effects over shared state handle independently", () => {
-  const Get = effect<void, number>()("store/get");
-  const Put = effect<number, void>()("store/put");
+  const GetId = Symbol("store/get");
+  const Get = effect<void, number>()(GetId, "store/get");
+  const PutId = Symbol("store/put");
+  const Put = effect<number, void>()(PutId, "store/put");
   const store = new Map<string, number>();
   const program = Kyoot.gen(function* () {
     yield* Put(2);
@@ -660,7 +693,8 @@ test("two effects over shared state handle independently", () => {
 });
 
 test("generator callbacks work uniformly in handle, intercept, control, catchAll, and acquire", () => {
-  const Fetch = effect<string, string>()("fetch");
+  const FetchId = Symbol("fetch");
+  const Fetch = effect<string, string>()(FetchId, "fetch");
   const program = Kyoot.gen(function* () {
     const conn = yield* Resource.acquire(Kyoot.succeed("db"), (c) =>
       Kyoot.gen(function* () {
@@ -707,7 +741,8 @@ test("generator callbacks work uniformly in handle, intercept, control, catchAll
 });
 
 test("Kyoot.defer isolates state per run across handle", () => {
-  const Ping = effect<void, number>()("ping");
+  const PingId = Symbol("ping");
+  const Ping = effect<void, number>()(PingId, "ping");
   const counter = <A, S extends Row>(k: Kyoot<A, S>) =>
     Kyoot.defer(() => {
       let n = 0;
@@ -728,7 +763,8 @@ test("Kyoot.defer isolates state per run across handle", () => {
 });
 
 test("void effects can be collected and discarded with local helpers", () => {
-  const Audit = effect<string, void>()("audit");
+  const AuditId = Symbol("audit");
+  const Audit = effect<string, void>()(AuditId, "audit");
   const prog = Kyoot.gen(function* () {
     yield* Audit("a");
     yield* Audit("b");

@@ -1,5 +1,5 @@
 import { Machine, type Outcome } from "./machine.ts";
-import { FAIL_KEY, type AnyKyoot, type OnOp } from "./model.ts";
+import { FAIL_ID, type AnyKyoot, type OnOp } from "./model.ts";
 import { Result } from "./result.ts";
 
 export type Answer =
@@ -143,7 +143,7 @@ class MachineSession<A> implements Session<A> {
         this.state = "preempted";
         return { outcome: "preempted", key, payload };
       }
-      if (this.collectExit && !this.hasPendingFail && key === FAIL_KEY) {
+      if (this.collectExit && !this.hasPendingFail && key === FAIL_ID) {
         this.pendingFail = payload;
         this.hasPendingFail = true;
         try {

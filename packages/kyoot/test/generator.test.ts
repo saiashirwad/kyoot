@@ -3,10 +3,14 @@ import { test } from "node:test";
 import { Clock, effect, Fail, Fiber, Kyoot } from "../src/index.ts";
 import * as Sim from "../src/sim/index.ts";
 
-const Stop = effect<string, never>()("stop");
-const Hold = effect<undefined, undefined>()("hold");
-const Missing = effect<undefined, never>()("missing");
-const Cleanup = effect<undefined, undefined>()("cleanup");
+const StopId = Symbol("stop");
+const Stop = effect<string, never>()(StopId, "stop");
+const HoldId = Symbol("hold");
+const Hold = effect<undefined, undefined>()(HoldId, "hold");
+const MissingId = Symbol("missing");
+const Missing = effect<undefined, never>()(MissingId, "missing");
+const CleanupId = Symbol("cleanup");
+const Cleanup = effect<undefined, undefined>()(CleanupId, "cleanup");
 
 // Local stand-in for the deleted Resource module, built on effect() + ensuring.
 type ResourceOp = {
@@ -14,18 +18,19 @@ type ResourceOp = {
   readonly close: (r: any) => Kyoot<unknown, any>;
 };
 
-const ResFx = effect<ResourceOp, unknown>()("resource");
+const ResFxId = Symbol("resource");
+const ResFx = effect<ResourceOp, unknown>()(ResFxId, "resource");
 
 const acquireRes = <R>(open: Kyoot<R, any>, close: (r: R) => Kyoot<unknown, any>): Kyoot<R, any> =>
   ResFx({ open: open as never, close: close as never }) as never;
 
-const runRes = (k: Kyoot<any, any>): Kyoot<any, {}> =>
+const runRes = (k: Kyoot<any, any>): Kyoot<any, never> =>
   Kyoot.gen(function* () {
     const finalizers: Array<() => unknown> = [];
     const finalize = (): Kyoot<unknown, any> =>
       Kyoot.gen(function* () {
         let failed: { defect: unknown } | undefined;
-        const record = (defect: unknown): Kyoot<void, {}> => (
+        const record = (defect: unknown): Kyoot<void, never> => (
           (failed ??= { defect }),
           Kyoot.succeed(undefined)
         );

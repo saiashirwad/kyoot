@@ -9,13 +9,13 @@ import {
   Random,
   Timeout,
   type Fiber as FiberRef,
-  type Op,
   type Row,
 } from "../src/index.ts";
 import * as Sim from "../src/sim/index.ts";
 import * as Tickets from "../examples/sim/tickets.ts";
 
-const Note = effect<string, void>()("io/note");
+const NoteId = Symbol("io/note");
+const Note = effect<string, void>()(NoteId, "io/note");
 const withNotes = <A, S extends Row>(program: Kyoot<A, S>) =>
   Kyoot.defer(() => {
     const seen: string[] = [];
@@ -252,7 +252,8 @@ test("sim: timeout fails after the deadline in virtual time and interrupts the w
 });
 
 test("sim: ordinary handlers can sleep, fail, and draw seeded randomness", () => {
-  const Flaky = effect<void, number, { fail: Op<string, never> }>()("io/flaky");
+  const FlakyId = Symbol("io/flaky");
+  const Flaky = effect<void, number, Fail.FailRow<string>>()(FlakyId, "io/flaky");
   const program = Flaky(undefined).pipe(
     Fail.catchAll((e: string) => Kyoot.succeed(e)),
     Flaky.handle(() =>
@@ -281,7 +282,8 @@ test("sim: the existing random effect is answered from the seed", () => {
 });
 
 test("sim: an effect no one answers is raised in the fiber that performed it", () => {
-  const Mystery = effect<void, number>()("mystery");
+  const MysteryId = Symbol("mystery");
+  const Mystery = effect<void, number>()(MysteryId, "mystery");
   const r = Sim.run(Fiber.fork(Mystery() as Kyoot<number>).flatMap(Fiber.wait), {
     seed: 0,
   });
@@ -311,7 +313,11 @@ test("demo: explore finds the ticket oversell, replays it, and passes the fix", 
 // timeout, retried with backoff. Without an idempotency key a slow first
 // attempt can still land after the retry charged again.
 type ChargeRequest = { readonly order: string; readonly cents: number; readonly key?: string };
-const Gateway = effect<ChargeRequest, { readonly status: 200 | 503 }>()("gateway/charge");
+const GatewayId = Symbol("gateway/charge");
+const Gateway = effect<ChargeRequest, { readonly status: 200 | 503 }>()(
+  GatewayId,
+  "gateway/charge",
+);
 
 class GaveUp {
   readonly _tag = "GaveUp";
@@ -431,13 +437,20 @@ test("sim: bounded keeps one fiber running except at its preemption points", () 
 // Inline stale-cache demo (formerly examples/sim/rare.ts): a refresh reads the
 // config version, loads its data, then stores it in a cache that an update
 // can bump past and clear in between.
-const RareVersion = effect<void, number>()("config/version");
-const RareBump = effect<void, number>()("config/bump");
-const RareLoad = effect<number, string>()("config/load");
-const RareCacheGet = effect<void, string | undefined>()("cache/get");
-const RareCachePut = effect<{ version: number; data: string }, void>()("cache/put");
-const RareCacheClear = effect<void, void>()("cache/clear");
-const RareAudit = effect<string, void>()("audit");
+const RareVersionId = Symbol("config/version");
+const RareVersion = effect<void, number>()(RareVersionId, "config/version");
+const RareBumpId = Symbol("config/bump");
+const RareBump = effect<void, number>()(RareBumpId, "config/bump");
+const RareLoadId = Symbol("config/load");
+const RareLoad = effect<number, string>()(RareLoadId, "config/load");
+const RareCacheGetId = Symbol("cache/get");
+const RareCacheGet = effect<void, string | undefined>()(RareCacheGetId, "cache/get");
+const RareCachePutId = Symbol("cache/put");
+const RareCachePut = effect<{ version: number; data: string }, void>()(RareCachePutId, "cache/put");
+const RareCacheClearId = Symbol("cache/clear");
+const RareCacheClear = effect<void, void>()(RareCacheClearId, "cache/clear");
+const RareAuditId = Symbol("audit");
+const RareAudit = effect<string, void>()(RareAuditId, "audit");
 
 const rareRefresh = Kyoot.gen(function* () {
   for (let i = 0; i < 30; i++) yield* RareAudit("refresh tick");
@@ -532,8 +545,10 @@ test("sim: PCT finds a rare stale-cache bug that random scheduling mostly misses
   assert.ok(random * 3 <= pct, `random ${random} vs pct ${pct}`);
 });
 
-const Read = effect<void, number>()("io/counter.read");
-const Write = effect<number, void>()("io/counter.write");
+const ReadId = Symbol("io/counter.read");
+const Read = effect<void, number>()(ReadId, "io/counter.read");
+const WriteId = Symbol("io/counter.write");
+const Write = effect<number, void>()(WriteId, "io/counter.write");
 const increment = Kyoot.gen(function* () {
   for (let i = 0; i < 5; i++) yield* Note("noise");
   const v = yield* Read(undefined);
@@ -644,7 +659,8 @@ class NotFound {
     this.key = key;
   }
 }
-const Lookup = effect<string, number, { fail: Op<NotFound, never> }>()("db/lookup");
+const LookupId = Symbol("db/lookup");
+const Lookup = effect<string, number, Fail.FailRow<NotFound>>()(LookupId, "db/lookup");
 const lookup = (key: string) =>
   Kyoot.gen(function* () {
     return yield* Lookup(key);
@@ -692,7 +708,7 @@ test("sim: a typed handler failure is catchable and reaches a joined fiber", () 
 
 test("sim: a throwing deferred factory is a defect and a broken strategy throws out", () => {
   const broken = Sim.run(
-    Kyoot.defer((): Kyoot<never, {}> => {
+    Kyoot.defer((): Kyoot<never, never> => {
       throw new Error("factory broke");
     }),
     { seed: 1 },

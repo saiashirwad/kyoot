@@ -9,14 +9,40 @@ import type { Row } from "./types.ts";
 
 export { effect } from "./core.ts";
 export { Timeout } from "./kernel.ts";
+export { FAIL_ID, FAIL_KEY } from "./model.ts";
 export type { Control, DeclaredEffect, EffectSpec, Handle, Intercept, Resume } from "./core.ts";
 export type { Done, Pending, Step } from "./step.ts";
-export type { Answer, MergeAll, Only, Op, Payload, Row } from "./types.ts";
-export type { RowsOf } from "./model.ts";
-export type { ConcurrencyKey, ConcurrencyRow, Exit, ForkRequest, Interrupted } from "./kernel.ts";
+export type {
+  AnswerOf,
+  AnyOp,
+  NameOf,
+  OnlySubset,
+  OnlyU,
+  Op,
+  OpId,
+  PayloadOf,
+  Row,
+  RowU,
+  TokenOf,
+} from "./types.ts";
+export type { Body, BodyRow, BodyValue, RowsOf } from "./model.ts";
+export type {
+  ConcurrencyRow,
+  Exit,
+  ForkOp,
+  ForkRequest,
+  InterruptOp,
+  Interrupted,
+  JoinOp,
+  Spawning,
+  YieldOp,
+} from "./kernel.ts";
+export type { FailOp, FailPayload, FailRow, WithoutFail } from "./fail.ts";
+export type { NowOp, SleepOp } from "./clock.ts";
+export type { RandomOp } from "./random.ts";
 export * as Fail from "./fail.ts";
 
-export type Kyoot<A, S extends Row = {}> = KyootType<A, S>;
+export type Kyoot<A, S extends Row = never> = KyootType<A, S>;
 export const Kyoot = {
   succeed,
   sync,

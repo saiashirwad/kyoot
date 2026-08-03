@@ -1,17 +1,21 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { effect, Kyoot, Random } from "../src/index.ts";
-import type { MergeAll, Row } from "../src/index.ts";
+import { RANDOM_ID } from "../src/random.ts";
+import type { Row } from "../src/index.ts";
 import * as Journal from "../src/journal.ts";
 import * as Example from "../examples/journal.ts";
 
-const Ask = effect<string, string>()("ask");
-const Confirm = effect<string, boolean>()("confirm");
-const Tidy = effect<string, void>()("tidy");
+const AskId = Symbol("ask");
+const Ask = effect<string, string>()(AskId, "ask");
+const ConfirmId = Symbol("confirm");
+const Confirm = effect<string, boolean>()(ConfirmId, "confirm");
+const TidyId = Symbol("tidy");
+const Tidy = effect<string, void>()(TidyId, "tidy");
 
 // Local stand-ins for the deleted Var/Random modules, built on effect().
-// RandFx shares Random's "random" key, so its handlers answer Random.int/next.
-const RandFx = effect<void, number>()("random");
+// RandFx shares Random's token, so its handlers answer Random.int/next.
+const RandFx = effect<void, number>()(RANDOM_ID, "random");
 
 const seeded =
   (seed: number) =>
@@ -30,16 +34,24 @@ const seeded =
     });
 
 const makeVar = <V, const Id extends string = string>(id: Id) => {
-  const getFx = effect<void, V>()(`var/${id}/get`);
-  const setFx = effect<V, void>()(`var/${id}/set`);
-  const updateFx = effect<(value: V) => V, void>()(`var/${id}/update`);
+  const getId = Symbol(`var/${id}/get`);
+  const getFx = effect<void, V>()(getId, `var/${id}/get`);
+  const setId = Symbol(`var/${id}/set`);
+  const setFx = effect<V, void>()(setId, `var/${id}/set`);
+  const updateId = Symbol(`var/${id}/update`);
+  const updateFx = effect<(value: V) => V, void>()(updateId, `var/${id}/update`);
   const run =
     (initial: V) =>
     <A, S extends Row>(
       k: Kyoot<A, S>,
     ): Kyoot<
       readonly [A, V],
-      MergeAll<Omit<S, `var/${Id}/get` | `var/${Id}/set` | `var/${Id}/update`>>
+      Exclude<
+        S,
+        | { readonly _id: { readonly _name: `var/${Id}/get` } }
+        | { readonly _id: { readonly _name: `var/${Id}/set` } }
+        | { readonly _id: { readonly _name: `var/${Id}/update` } }
+      >
     > =>
       Kyoot.gen(function* () {
         let value = initial;
@@ -94,6 +106,7 @@ test("journal: a restored step pauses where the old one was and finishes the sam
   const saved = restart(journal);
   assert.equal(saved.length, 2);
   const restored = pending(Journal.step(order, saved));
+  assert.equal(restored._id, AskId);
   assert.deepEqual([restored.key, restored.payload], ["ask", "item?"]);
   const confirm = pending((restored as any).resume("done"));
   assert.deepEqual([confirm.key, confirm.payload], ["confirm", "buy apple, pear?"]);
@@ -218,16 +231,16 @@ test("journal: cancel runs cleanup, is recorded, and a restore resumes inside th
   assert.deepEqual((restored as any).resume(undefined), { done: true, value: undefined });
 });
 
-test("journal: checking key narrows payload and what resume accepts", () => {
+test("journal: checking _id narrows payload and what resume accepts", () => {
   const journal: Journal.Entry[] = [];
   let s = Journal.step(order, journal);
   for (const item of ["a", "done"]) {
-    if (s.done || s.key !== "ask") throw new Error("expected ask");
+    if (s.done || s._id !== AskId) throw new Error("expected ask");
     // @ts-expect-error ask answers a string
     void (() => s.resume(true));
     s = s.resume(item);
   }
-  if (s.done || s.key !== "confirm") throw new Error("expected confirm");
+  if (s.done || s._id !== ConfirmId) throw new Error("expected confirm");
   const question: string = s.payload;
   assert.equal(question, "buy a?");
   // @ts-expect-error confirm answers a boolean

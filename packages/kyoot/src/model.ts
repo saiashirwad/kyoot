@@ -1,6 +1,23 @@
-import type { MergeAll, Row } from "./types.ts";
+import type { Row } from "./types.ts";
+
+const effectNames = new Map<PropertyKey, string>();
+
+export const registerName = (key: PropertyKey, name: string): void => {
+  effectNames.set(key, name);
+};
+
+export const registeredName = (key: PropertyKey): string | undefined => effectNames.get(key);
+
+/** Display name for an op key: the registered name, else the key itself/description. */
+export const nameOfKey = (key: PropertyKey): string =>
+  typeof key === "string"
+    ? key
+    : (effectNames.get(key) ??
+      (typeof key === "symbol" && key.description !== undefined ? key.description : String(key)));
 
 export const FAIL_KEY = "fail" as const;
+export const FAIL_ID = Symbol("fail");
+registerName(FAIL_ID, FAIL_KEY);
 
 export type AnyKyoot = Kyoot<any, any>;
 
@@ -54,16 +71,26 @@ interface Pipeable {
   ): H;
 }
 
-export interface Kyoot<A, S extends Row = {}> extends Pipeable {
-  readonly _?: (s: S) => void;
+export interface Kyoot<A, S extends Row = never> extends Pipeable {
+  // Covariant phantom: a contravariant `(s: S) => void` breaks widening
+  // from the empty row `never` to a wider row.
+  readonly _?: () => S;
 
   map<B>(f: (a: A) => B): Kyoot<B, S>;
 
-  flatMap<B, S2 extends Row>(f: (a: A) => Kyoot<B, S2>): Kyoot<B, MergeAll<S | S2>>;
+  flatMap<B, S2 extends Row>(f: (a: A) => Kyoot<B, S2>): Kyoot<B, S | S2>;
 
   [Symbol.iterator](): Iterator<Kyoot<unknown, S>, A, unknown>;
 }
 
-export type RowsOf<R> = R extends Kyoot<any, infer S> ? S : {};
+export type RowsOf<R> = R extends Kyoot<any, infer S> ? S : never;
 
 export type ValueOf<R> = R extends Kyoot<infer A, any> ? A : never;
+
+export type Body<A = unknown> = A | Kyoot<A, any> | Generator<AnyKyoot, A, any>;
+
+export type BodyValue<R> =
+  R extends Kyoot<infer V, any> ? V : R extends Generator<any, infer V, any> ? V : R;
+
+export type BodyRow<R> =
+  R extends Kyoot<any, infer S> ? S : R extends Generator<infer Y, any, any> ? RowsOf<Y> : never;

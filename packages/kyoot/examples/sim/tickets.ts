@@ -1,12 +1,16 @@
 import { effect, Fiber, Kyoot, type Row } from "../../src/index.ts";
 import * as Sim from "../../src/sim/index.ts";
 
+const DbGetId = Symbol("db/get");
+const DbSetId = Symbol("db/set");
+const DbCasId = Symbol("db/cas");
 const Db = {
-  get: effect<string, number>()("db/get"),
-  set: effect<{ key: string; value: number }, void>()("db/set"),
-  cas: effect<{ key: string; expected: number; value: number }, boolean>()("db/cas"),
+  get: effect<string, number>()(DbGetId, "db/get"),
+  set: effect<{ key: string; value: number }, void>()(DbSetId, "db/set"),
+  cas: effect<{ key: string; expected: number; value: number }, boolean>()(DbCasId, "db/cas"),
 };
-const Charge = effect<{ fan: string; cents: number }, void>()("payments/charge");
+const ChargeId = Symbol("payments/charge");
+const Charge = effect<{ fan: string; cents: number }, void>()(ChargeId, "payments/charge");
 
 export const buyTicket = (fan: string) =>
   Kyoot.gen(function* () {

@@ -1,6 +1,11 @@
 import { effect } from "./core.ts";
+import type { Op, OpId } from "./types.ts";
 
-const random = effect<void, number>()("random");
+export const RANDOM_ID = Symbol("random");
+
+export type RandomOp = Op<OpId<typeof RANDOM_ID, "random">, void, number>;
+
+const random = effect<void, number>()(RANDOM_ID, "random");
 
 export const next = random();
 

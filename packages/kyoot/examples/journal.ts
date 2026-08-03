@@ -1,9 +1,12 @@
 import { effect, Kyoot } from "../src/index.ts";
 import * as Journal from "../src/journal.ts";
 
-const Ask = effect<string, string>()("ui/ask");
-const Confirm = effect<string, boolean>()("ui/confirm");
-const Charge = effect<{ cents: number }, string>()("payments/charge");
+const AskId = Symbol("ui/ask");
+const Ask = effect<string, string>()(AskId, "ui/ask");
+const ConfirmId = Symbol("ui/confirm");
+const Confirm = effect<string, boolean>()(ConfirmId, "ui/confirm");
+const ChargeId = Symbol("payments/charge");
+const Charge = effect<{ cents: number }, string>()(ChargeId, "payments/charge");
 
 export const order = Kyoot.gen(function* () {
   const items: string[] = [];
@@ -33,12 +36,12 @@ export function request(id: string, answer?: string | boolean): Reply {
   let step = Journal.step(order, journal);
 
   if (answer !== undefined && !step.done) {
-    if (step.key === "ui/ask" && typeof answer === "string") step = step.resume(answer);
-    else if (step.key === "ui/confirm" && typeof answer === "boolean") step = step.resume(answer);
+    if (step._id === AskId && typeof answer === "string") step = step.resume(answer);
+    else if (step._id === ConfirmId && typeof answer === "boolean") step = step.resume(answer);
     else throw new Error(`unexpected answer to ${step.key}`);
   }
 
-  while (!step.done && step.key === "payments/charge") {
+  while (!step.done && step._id === ChargeId) {
     step = step.resume(charge(step.payload.cents));
   }
 

@@ -4,10 +4,16 @@ import {
   Fail,
   Fiber,
   Kyoot,
+  type FailOp,
+  type ForkOp,
   type Fiber as FiberRef,
-  type ForkRequest,
+  type InterruptOp,
+  type JoinOp,
+  type NowOp,
   type Op,
+  type OpId,
   type RowsOf,
+  type SleepOp,
 } from "../src/index.ts";
 import * as Sim from "../src/sim/index.ts";
 
@@ -18,7 +24,8 @@ class Nope {
   readonly _tag = "Nope";
 }
 
-const Get = effect<string, number>()("io/db.get");
+const GetId = Symbol("io/db.get");
+const Get = effect<string, number>()(GetId, "io/db.get");
 const child = Kyoot.gen(function* () {
   const n = yield* Get("k");
   if (n < 0) yield* Fail.fail(new Nope());
@@ -29,36 +36,40 @@ const forked = Fiber.fork(child);
 type _forkValue = Expect<
   Equal<typeof forked extends Kyoot<infer A, any> ? A : never, FiberRef<number, Nope>>
 >;
-type _forkRows = Expect<Equal<keyof RowsOf<typeof forked>, "fiber/fork" | "io/db.get">>;
-type _forkOp = Expect<
-  Equal<RowsOf<typeof forked>["fiber/fork"], Op<ForkRequest, FiberRef<unknown, unknown>>>
+type _forkRows = Expect<
+  Equal<RowsOf<typeof forked>, ForkOp | Op<OpId<typeof GetId, "io/db.get">, string, number>>
 >;
 
 const joined = forked.flatMap(Fiber.join);
 type _joinRows = Expect<
   Equal<
-    keyof RowsOf<typeof joined>,
-    "fiber/fork" | "fiber/join" | "fiber/interrupt" | "io/db.get" | "fail"
+    RowsOf<typeof joined>,
+    | ForkOp
+    | JoinOp
+    | InterruptOp
+    | Op<OpId<typeof GetId, "io/db.get">, string, number>
+    | FailOp<Nope>
   >
 >;
-type _joinFail = Expect<Equal<RowsOf<typeof joined>["fail"], Op<Nope, never>>>;
 type _joinValue = Expect<Equal<typeof joined extends Kyoot<infer A, any> ? A : never, number>>;
 
-type _sleep = Expect<
-  Equal<RowsOf<ReturnType<typeof Clock.sleep>>, { "clock/sleep": Op<number, void> }>
->;
-type _now = Expect<Equal<RowsOf<typeof Clock.now>, { "clock/now": Op<void, number> }>>;
+type _sleep = Expect<Equal<RowsOf<ReturnType<typeof Clock.sleep>>, SleepOp>>;
+type _now = Expect<Equal<RowsOf<typeof Clock.now>, NowOp>>;
 
-const GetCount = effect<void, number>()("count/get");
+const GetCountId = Symbol("count/get");
+const GetCount = effect<void, number>()(GetCountId, "count/get");
 const counting = Fiber.fork(GetCount());
-type _countRows = Expect<Equal<keyof RowsOf<typeof counting>, "fiber/fork" | "count/get">>;
+type _countRows = Expect<
+  Equal<RowsOf<typeof counting>, ForkOp | Op<OpId<typeof GetCountId, "count/get">, void, number>>
+>;
 const counted = Fiber.fork(GetCount().pipe(GetCount.handle(() => Kyoot.succeed(0))));
-type _countHandled = Expect<Equal<keyof RowsOf<typeof counted>, "fiber/fork">>;
+type _countHandled = Expect<Equal<RowsOf<typeof counted>, ForkOp>>;
 // @ts-expect-error count/get is still unhandled
 Sim.run(counting, { seed: 1 });
 
-const via = effect<void, number>()("async")();
-// @ts-expect-error Unhandled<"async">
+const ViaId = Symbol("async");
+const via = effect<void, number>()(ViaId, "async")();
+// @ts-expect-error unhandled effect outside the sim row
 Sim.run(via, { seed: 1 });
 
 const answerDb = Get.handle((key) => Kyoot.succeed(key.length));
@@ -70,9 +81,9 @@ Sim.run(Clock.sleep(1), { seed: 1 });
 
 const forkedDb = Fiber.fork(Get("k"));
 const handled = forkedDb.pipe(answerDb);
-type _handledKeys = Expect<Equal<keyof RowsOf<typeof handled>, "fiber/fork">>;
+type _handledRow = Expect<Equal<RowsOf<typeof handled>, ForkOp>>;
 Sim.run(handled, { seed: 1 });
 
 const handledInChild = Fiber.fork(Get("k").pipe(answerDb));
-type _childKeys = Expect<Equal<keyof RowsOf<typeof handledInChild>, "fiber/fork">>;
+type _childRow = Expect<Equal<RowsOf<typeof handledInChild>, ForkOp>>;
 Sim.run(handledInChild, { seed: 1 });

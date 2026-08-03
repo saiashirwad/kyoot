@@ -1,35 +1,49 @@
-export interface Op<out P, in A> {
+export interface Op<Id, out P, in A> {
+  readonly _id: Id;
   readonly payload: P;
   readonly resume: (answer: A) => void;
 }
 
-export type Row = Record<string, Op<unknown, never>>;
+/**
+ * Structural supertype for "is an op". NB: `Op<any, any, any>` does NOT work
+ * here: with `in A` variance, Op<Id, E, never> is not assignable to it.
+ */
+export interface AnyOp {
+  readonly _id: unknown;
+  readonly payload: unknown;
+  readonly resume: (answer: never) => void;
+}
 
-type At<U, K extends PropertyKey> = U extends unknown
-  ? K extends keyof U
-    ? NonNullable<U[K]>
-    : never
-  : never;
+/** Row = union of op types. Empty program has row `never`. */
+export type Row = AnyOp;
+export type RowU = Row;
 
-type PayloadOf<O> = O extends Op<infer P, never> ? P : never;
+/** Effect identity: the unique token plus the display-name literal. */
+export type OpId<Token, Name extends string> = {
+  readonly _id: Token;
+  readonly _name: Name;
+};
 
-type AnswerOf<O> = [O] extends [never] ? never : [O] extends [Op<unknown, infer A>] ? A : never;
+export type TokenOf<O> = O extends { readonly _id: { readonly _id: infer T } }
+  ? T
+  : O extends { readonly _id: infer T }
+    ? T
+    : never;
 
-export type Payload<S, K extends PropertyKey> = PayloadOf<At<S, K>>;
+export type NameOf<O> = O extends { readonly _id: { readonly _name: infer N } }
+  ? N
+  : O extends { readonly _name: infer N }
+    ? N
+    : string;
 
-export type Answer<S, K extends PropertyKey> = AnswerOf<At<S, K>>;
+export type PayloadOf<O> = O extends { readonly payload: infer P } ? P : never;
 
-type Unhandled<K> = { readonly "unhandled effects": K };
+export type AnswerOf<O> = O extends { readonly resume: (answer: infer A) => void } ? A : never;
 
-export type Only<S extends Row, Allow extends PropertyKey = never> =
-  Exclude<keyof S, Allow> extends never ? unknown : Unhandled<Exclude<keyof S, Allow>>;
+type Unhandled<S> = { readonly "unhandled effects": S };
 
-export type Simplify<T> = { [K in keyof T]: T[K] } & {};
+export type OnlyU<S> = [S] extends [never] ? unknown : Unhandled<S>;
 
-type AllKeys<U> = U extends unknown ? keyof U : never;
-
-export type MergeAll<U extends Row> = [U] extends [never]
-  ? {}
-  : {
-      [K in AllKeys<U>]: Op<Payload<U, K>, Answer<U, K>>;
-    };
+export type OnlySubset<S, Allow> = [Exclude<S, Allow>] extends [never]
+  ? unknown
+  : Unhandled<Exclude<S, Allow>>;

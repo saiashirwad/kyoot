@@ -9,7 +9,8 @@ Performing an effect adds it to the program's type; handling it removes it. A pr
 ```ts
 import { effect, Fail, Kyoot } from "kyoot";
 
-const FindUser = effect<string, { name: string } | undefined>()("db/user");
+const FindUserId = Symbol("db/user");
+const FindUser = effect<string, { name: string } | undefined>()(FindUserId, "db/user");
 
 const greet = (id: string) =>
   Kyoot.gen(function* () {
@@ -26,6 +27,8 @@ greet("1").pipe(
   Kyoot.runSync,
 ); // { ok: true, value: "hello ada" }
 ```
+
+Each effect is declared in two lines with a const-bound token: the token is the effect's identity at runtime and in its type, and the string is its display name (in traces, journals, and errors). Effects with the same display name but different tokens are different effects.
 
 Handlers can answer with plain return values. The same program can then be interpreted by any driver over the one machine: `Kyoot.runSync`, `Kyoot.step`, `Journal.step`, or `Sim.run` / `Sim.explore`.
 

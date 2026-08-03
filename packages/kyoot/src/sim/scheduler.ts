@@ -1,10 +1,24 @@
-import type { Err } from "../fail.ts";
-import type { ConcurrencyKey, Exit, Fiber, ForkRequest } from "../kernel.ts";
+import { NOW_ID, SLEEP_ID, type NowOp, type SleepOp } from "../clock.ts";
+import type { Err, FailPayload, FailRow } from "../fail.ts";
+import {
+  FORK_ID,
+  INTERRUPT_ID,
+  JOIN_ID,
+  YIELD_ID,
+  type Exit,
+  type Fiber,
+  type ForkOp,
+  type ForkRequest,
+  type InterruptOp,
+  type JoinOp,
+  type YieldOp,
+} from "../kernel.ts";
 import { wrapHandlers } from "../machine.ts";
-import type { AnyKyoot, Kyoot } from "../model.ts";
+import { FAIL_ID, nameOfKey, type AnyKyoot, type Kyoot } from "../model.ts";
+import { RANDOM_ID, type RandomOp } from "../random.ts";
 import { openSession, type Answer, type Session, type Turn } from "../session.ts";
 import { show as jsonShow } from "../show.ts";
-import type { Only, Payload, Row } from "../types.ts";
+import type { OnlySubset, Row } from "../types.ts";
 import { prng, random, type Strategy } from "./strategy.ts";
 
 export type Stuck =
@@ -19,9 +33,28 @@ export interface TraceEvent {
   readonly what: string;
 }
 
-export type SimKey = ConcurrencyKey | "random" | "fail";
+export type SimToken =
+  | typeof FORK_ID
+  | typeof JOIN_ID
+  | typeof INTERRUPT_ID
+  | typeof YIELD_ID
+  | typeof SLEEP_ID
+  | typeof NOW_ID
+  | typeof RANDOM_ID
+  | typeof FAIL_ID;
 
-export type Simulable<S extends Row> = Only<S, SimKey>;
+export type Simulable<S extends Row> = OnlySubset<S, { readonly _id: { readonly _id: SimToken } }>;
+
+/** Row of ops the scheduler itself answers (fail is collected, not answered). */
+export type SimOp =
+  | ForkOp
+  | JoinOp
+  | InterruptOp
+  | YieldOp
+  | SleepOp
+  | NowOp
+  | RandomOp
+  | FailRow<unknown>;
 
 export type SimProgram<A, S extends Row> = Kyoot<A, S> & Simulable<S>;
 
@@ -47,7 +80,7 @@ export interface SimResult<A, E> {
   readonly steps: number;
 }
 
-export type FailOf<S> = Payload<S, "fail">;
+export type FailOf<S extends Row> = FailPayload<S>;
 
 type Status = "runnable" | "running" | "sleeping" | "joining" | "draining" | "done";
 
@@ -178,7 +211,7 @@ function simulate<A, S extends Row>(
     return f;
   };
 
-  const answer = (f: FiberState, key: string, payload: unknown) => {
+  const answer = (f: FiberState, key: PropertyKey, payload: unknown) => {
     try {
       perform(f, key, payload);
     } catch (error) {
@@ -186,20 +219,20 @@ function simulate<A, S extends Row>(
     }
   };
 
-  const perform = (f: FiberState, key: string, payload: unknown) => {
+  const perform = (f: FiberState, key: PropertyKey, payload: unknown) => {
     switch (key) {
-      case "fiber/fork": {
+      case FORK_ID: {
         const req = payload as ForkRequest;
         const child = spawn(wrapHandlers(req.program, f.session.handlers()), f, req.name);
         log(f, `fork ${child.handle.name}`);
         return schedule(f, { kind: "resume", value: child.handle });
       }
-      case "fiber/join": {
+      case JOIN_ID: {
         const target = fiberOf(payload as Fiber<unknown, unknown>);
         log(f, `join ${target.handle.name}`);
         return join(f, target, "exit");
       }
-      case "fiber/interrupt": {
+      case INTERRUPT_ID: {
         const target = payload === undefined ? f : fiberOf(payload as Fiber<unknown, unknown>);
         log(f, `interrupt ${target.handle.name}`);
         if (target === f) {
@@ -209,25 +242,27 @@ function simulate<A, S extends Row>(
         requestInterrupt(target);
         return join(f, target, "void");
       }
-      case "fiber/yield":
+      case YIELD_ID:
         return schedule(f, { kind: "resume", value: undefined });
-      case "clock/sleep": {
+      case SLEEP_ID: {
         const ms = Math.max(0, payload as number);
         f.status = "sleeping";
         f.until = now + ms;
         f.next = { kind: "resume", value: undefined };
         return log(f, `sleep ${showTime(ms)}`);
       }
-      case "clock/now":
+      case NOW_ID:
         return schedule(f, { kind: "resume", value: now });
-      case "random": {
+      case RANDOM_ID: {
         const x = chance();
         log(f, `random → ${x.toFixed(3)}`);
         return schedule(f, { kind: "resume", value: x });
       }
     }
-    log(f, `unhandled ${key}`);
-    const error = new Error(`sim: no handler for effect '${key}' in fiber ${f.handle.name}`);
+    log(f, `unhandled ${nameOfKey(key)}`);
+    const error = new Error(
+      `sim: no handler for effect '${nameOfKey(key)}' in fiber ${f.handle.name}`,
+    );
     return schedule(f, { kind: "raise", error });
   };
 
@@ -242,11 +277,11 @@ function simulate<A, S extends Row>(
     }
     if (t.outcome === "done") return finish(f, t.value);
     if (t.outcome === "preempted") {
-      log(f, `${String(t.key)}${t.payload === undefined ? "" : ` ${show(t.payload)}`}`);
+      log(f, `${nameOfKey(t.key)}${t.payload === undefined ? "" : ` ${show(t.payload)}`}`);
       return schedule(f, { kind: "continue" });
     }
     if (t.outcome === "yielded") return schedule(f, { kind: "continue" });
-    answer(f, String(t.key), t.payload);
+    answer(f, t.key, t.payload);
   };
 
   const main = spawn(program as AnyKyoot);

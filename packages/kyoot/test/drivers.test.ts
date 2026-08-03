@@ -3,7 +3,8 @@ import { test } from "node:test";
 import { Clock, effect, Fail, Fiber, Kyoot, type Row } from "../src/index.ts";
 import * as Sim from "../src/sim/index.ts";
 
-const Lookup = effect<string, number>()("users/lookup");
+const LookupId = Symbol("users/lookup");
+const Lookup = effect<string, number>()(LookupId, "users/lookup");
 const program = Kyoot.gen(function* () {
   const slow = yield* Fiber.fork(Lookup("slow"), { name: "slow" });
   const fast = yield* Fiber.timeout(1_000, Lookup("fast")).pipe(Fail.run);
@@ -22,7 +23,8 @@ test("drivers: the same program runs under Sim.run", () => {
 });
 
 test("handlers cross forks automatically, including nested forks", () => {
-  const Name = effect<void, string>()("name");
+  const NameId = Symbol("name");
+  const Name = effect<void, string>()(NameId, "name");
   const child = Name().map((n) => `child sees ${n}`);
   const tree = Kyoot.gen(function* () {
     const f = yield* Fiber.fork(Fiber.fork(child).flatMap(Fiber.join));
@@ -36,8 +38,10 @@ test("handlers cross forks automatically, including nested forks", () => {
 });
 
 test("sim: ordinary handlers answer any declared key across forks", () => {
-  const Get = effect<string, number>()("db/get");
-  const Model = effect<string, string>()("ai/model");
+  const GetId = Symbol("db/get");
+  const Get = effect<string, number>()(GetId, "db/get");
+  const ModelId = Symbol("ai/model");
+  const Model = effect<string, string>()(ModelId, "ai/model");
   const both = Kyoot.gen(function* () {
     const reply = yield* Fiber.fork(Model("hi"));
     return [yield* Get("a"), (yield* Fiber.join(reply)).length];
@@ -54,7 +58,8 @@ test("sim: ordinary handlers answer any declared key across forks", () => {
 });
 
 test("sim: an unhandled custom effect is a defect mentioning no handler", () => {
-  const Mystery = effect<void, number>()("mystery");
+  const MysteryId = Symbol("mystery");
+  const Mystery = effect<void, number>()(MysteryId, "mystery");
   const r = Sim.run(Mystery() as Kyoot<number>, { seed: 0 });
   assert.ok(!r.exit.ok && r.exit.cause._tag === "Defect");
   assert.match(

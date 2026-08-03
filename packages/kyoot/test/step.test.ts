@@ -2,23 +2,33 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { drive } from "../examples/step.ts";
 import { effect, Kyoot } from "../src/index.ts";
-import type { MergeAll, Row } from "../src/index.ts";
+import type { Row } from "../src/index.ts";
 
-const Ask = effect<string, number>()("ask");
-const Tidy = effect<string, void>()("tidy");
+const AskId = Symbol("ask");
+const Ask = effect<string, number>()(AskId, "ask");
+const TidyId = Symbol("tidy");
+const Tidy = effect<string, void>()(TidyId, "tidy");
 
 // Local stand-in for the deleted Var module, built on effect().
 const makeVar = <V, const Id extends string = string>(id: Id) => {
-  const getFx = effect<void, V>()(`var/${id}/get`);
-  const setFx = effect<V, void>()(`var/${id}/set`);
-  const updateFx = effect<(value: V) => V, void>()(`var/${id}/update`);
+  const getId = Symbol(`var/${id}/get`);
+  const getFx = effect<void, V>()(getId, `var/${id}/get`);
+  const setId = Symbol(`var/${id}/set`);
+  const setFx = effect<V, void>()(setId, `var/${id}/set`);
+  const updateId = Symbol(`var/${id}/update`);
+  const updateFx = effect<(value: V) => V, void>()(updateId, `var/${id}/update`);
   const run =
     (initial: V) =>
     <A, S extends Row>(
       k: Kyoot<A, S>,
     ): Kyoot<
       readonly [A, V],
-      MergeAll<Omit<S, `var/${Id}/get` | `var/${Id}/set` | `var/${Id}/update`>>
+      Exclude<
+        S,
+        | { readonly _id: { readonly _name: `var/${Id}/get` } }
+        | { readonly _id: { readonly _name: `var/${Id}/set` } }
+        | { readonly _id: { readonly _name: `var/${Id}/update` } }
+      >
     > =>
       Kyoot.gen(function* () {
         let value = initial;
@@ -63,6 +73,7 @@ test("step: a pending step names the effect, and resume answers it", () => {
     return (yield* Ask("a")) + (yield* Ask("b"));
   });
   const first = pending(Kyoot.step(sum));
+  assert.equal(first._id, AskId);
   assert.deepEqual([first.key, first.payload], ["ask", "a"]);
   const second = pending(first.resume(1));
   assert.deepEqual([second.key, second.payload], ["ask", "b"]);

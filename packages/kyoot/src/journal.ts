@@ -1,9 +1,15 @@
+import { nameOfKey, registeredName } from "./model.ts";
 import type { AnyKyoot, Kyoot, OnOp } from "./model.ts";
 import { openSession, type Answer as SessionAnswer, type Session, type Turn } from "./session.ts";
 import { show } from "./show.ts";
 import { toStep, type Done } from "./step.ts";
-import type { Answer, Payload, Row } from "./types.ts";
+import type { AnswerOf, AnyOp, NameOf, PayloadOf, Row, TokenOf } from "./types.ts";
 
+/**
+ * Entries are keyed by display name (via the token registry at record time).
+ * Two effects sharing a display name are indistinguishable to the journal;
+ * the `same` payload check is the guard against replaying into the wrong one.
+ */
 export type Entry =
   | {
       readonly key: string;
@@ -33,7 +39,9 @@ export class Diverged extends Error {
 
   constructor(index: number, recorded: Entry, actual: Diverged["actual"]) {
     const did =
-      "done" in actual ? "finished" : `asked for '${String(actual.key)}' ${show(actual.payload)}`;
+      "done" in actual
+        ? "finished"
+        : `asked for '${nameOfKey(actual.key)}' ${show(actual.payload)}`;
     super(
       `journal entry ${index}: expected the program to ask for '${recorded.key}' ${show(recorded.payload)}, but it ${did}`,
     );
@@ -44,19 +52,20 @@ export class Diverged extends Error {
   }
 }
 
-interface PendingAt<A, S extends Row, K extends keyof S> extends Disposable {
+interface PendingAt<A, S extends Row, O extends AnyOp> extends Disposable {
   readonly done: false;
-  readonly key: K;
-  readonly payload: Payload<S, K>;
-  resume(value: Answer<S, K>): JournalStep<A, S>;
+  readonly _id: TokenOf<O>;
+  readonly key: NameOf<O>;
+  readonly payload: PayloadOf<O>;
+  resume(value: AnswerOf<O>): JournalStep<A, S>;
   raise(error: unknown): JournalStep<A, S>;
 
   cancel(): JournalStep<undefined, S>;
 }
 
-export type JournalPending<A, S extends Row> = { [K in keyof S]: PendingAt<A, S, K> }[keyof S];
+export type JournalPending<A, S extends Row> = S extends unknown ? PendingAt<A, S, S> : never;
 
-export type JournalStep<A, S extends Row = {}> = Done<A> | JournalPending<A, S>;
+export type JournalStep<A, S extends Row = never> = Done<A> | JournalPending<A, S>;
 
 type Same = (key: string, now: unknown, recorded: unknown) => boolean;
 
@@ -94,7 +103,7 @@ class RecordingSession implements Session {
       const entry = this.journal[i]!;
       if (
         t.outcome !== "suspended" ||
-        t.key !== entry.key ||
+        (typeof t.key === "string" ? t.key : registeredName(t.key)) !== entry.key ||
         !this.same(entry.key, t.payload, entry.payload)
       ) {
         throw new Diverged(
@@ -120,22 +129,26 @@ class RecordingSession implements Session {
   turn(answer: SessionAnswer): Turn<unknown> {
     if (answer.kind === "resumeWith") throw new TypeError("resumeWith can't be journaled");
     const current = this.current;
-    let key: unknown;
+    let key: PropertyKey | undefined;
     let payload: unknown;
     if (current?.outcome === "suspended" || current?.outcome === "preempted") {
       key = current.key;
       payload = current.payload;
     }
-    if (typeof key !== "string") {
-      throw new TypeError(`effect key ${String(key)} is not a string, so it can't be journaled`);
+    const name =
+      key === undefined ? undefined : typeof key === "string" ? key : registeredName(key);
+    if (name === undefined) {
+      throw new TypeError(
+        `effect '${key === undefined ? "" : nameOfKey(key)}' has no registered name, so it can't be journaled`,
+      );
     }
     if (answer.kind === "continue") throw new TypeError("continue can't be journaled");
     const entry: Entry =
       answer.kind === "resume"
-        ? { key, payload, kind: "resume", value: answer.value }
+        ? { key: name, payload, kind: "resume", value: answer.value }
         : answer.kind === "raise"
-          ? { key, payload, kind: "raise", error: answer.error }
-          : { key, payload, kind: "cancel" };
+          ? { key: name, payload, kind: "raise", error: answer.error }
+          : { key: name, payload, kind: "cancel" };
     this.journal.push(entry);
     const t = this.inner.turn(answer);
     this.current = t;

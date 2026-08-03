@@ -6,9 +6,10 @@ export type { Check, Cost, Explored, Shrunk } from "./explore.ts";
 export type {
   RunOptions,
   SimExit,
-  SimKey,
+  SimOp,
   SimProgram,
   SimResult,
+  SimToken,
   Simulable,
   Stuck,
   TraceEvent,

@@ -1,9 +1,10 @@
-import { sleep } from "./clock.ts";
+import { sleep, type NowOp, type SleepOp } from "./clock.ts";
 import { gen, makeOp, succeed } from "./core.ts";
 import * as Fail from "./fail.ts";
-import type { Err, FailRow, Result } from "./fail.ts";
+import type { Err, FailPayload, FailRow, Result } from "./fail.ts";
+import { FAIL_ID, registerName } from "./model.ts";
 import type { AnyKyoot, Kyoot } from "./model.ts";
-import type { Answer, MergeAll, Op, Payload, Row } from "./types.ts";
+import type { AnyOp, Op, OpId, Row } from "./types.ts";
 
 export interface Fiber<A, E = never> {
   readonly id: number;
@@ -21,44 +22,64 @@ export interface ForkRequest {
   readonly name: string | undefined;
 }
 
-export type ConcurrencyRow = {
-  "fiber/fork": Op<ForkRequest, Fiber<unknown, unknown>>;
-  "fiber/join": Op<Fiber<unknown, unknown>, Exit<unknown, unknown>>;
+export const FORK_ID = Symbol("fiber/fork");
+export const JOIN_ID = Symbol("fiber/join");
+export const INTERRUPT_ID = Symbol("fiber/interrupt");
+export const YIELD_ID = Symbol("fiber/yield");
 
-  "fiber/interrupt": Op<Fiber<unknown, unknown> | undefined, void>;
-  "fiber/yield": Op<void, void>;
-  "clock/sleep": Op<number, void>;
-  "clock/now": Op<void, number>;
-};
+for (const [token, name] of [
+  [FORK_ID, "fiber/fork"],
+  [JOIN_ID, "fiber/join"],
+  [INTERRUPT_ID, "fiber/interrupt"],
+  [YIELD_ID, "fiber/yield"],
+] as const) {
+  registerName(token, name);
+}
 
-export type ConcurrencyKey = keyof ConcurrencyRow;
+export type ForkOp = Op<OpId<typeof FORK_ID, "fiber/fork">, ForkRequest, Fiber<unknown, unknown>>;
+export type JoinOp = Op<
+  OpId<typeof JOIN_ID, "fiber/join">,
+  Fiber<unknown, unknown>,
+  Exit<unknown, unknown>
+>;
+export type InterruptOp = Op<
+  OpId<typeof INTERRUPT_ID, "fiber/interrupt">,
+  Fiber<unknown, unknown> | undefined,
+  void
+>;
+export type YieldOp = Op<OpId<typeof YIELD_ID, "fiber/yield">, void, void>;
 
-type Ops<K extends ConcurrencyKey> = Pick<ConcurrencyRow, K>;
+export type ConcurrencyRow = ForkOp | JoinOp | InterruptOp | YieldOp | SleepOp | NowOp;
 
-export type Bubbled<S> = S extends unknown ? Omit<S, "fail"> : never;
+export type Spawning = ForkOp | JoinOp | InterruptOp;
 
-export type FailOf<S> = Payload<S, "fail">;
+/** Child's non-fail ops bubble to the forker; fail moves into Fiber<A, E>. */
+export type Bubbled<S extends Row> = Exclude<S, { readonly _id: { readonly _id: typeof FAIL_ID } }>;
 
-const perform = <K extends ConcurrencyKey>(key: K, payload: Payload<ConcurrencyRow, K>) =>
-  makeOp(key, payload) as Kyoot<Answer<ConcurrencyRow, K>, Ops<K>>;
+export type FailOf<S extends Row> = FailPayload<S>;
+
+const perform = <A, O extends AnyOp>(token: PropertyKey, payload: unknown): Kyoot<A, O> =>
+  makeOp(token, payload) as Kyoot<A, O>;
 
 export function fork<A, S extends Row>(
   program: Kyoot<A, S>,
   options: { readonly name?: string } = {},
-): Kyoot<Fiber<A, FailOf<S>>, MergeAll<Ops<"fiber/fork"> | Bubbled<S>>> {
-  return perform("fiber/fork", { program, name: options.name }) as never;
+): Kyoot<Fiber<A, FailPayload<S>>, ForkOp | Bubbled<S>> {
+  return perform<Fiber<A, FailPayload<S>>, ForkOp>(FORK_ID, {
+    program,
+    name: options.name,
+  }) as never;
 }
 
-export const wait = <A, E>(fiber: Fiber<A, E>) =>
-  perform("fiber/join", fiber) as Kyoot<Exit<E, A>, Ops<"fiber/join">>;
+export const wait = <A, E>(fiber: Fiber<A, E>): Kyoot<Exit<E, A>, JoinOp> =>
+  perform<Exit<E, A>, JoinOp>(JOIN_ID, fiber);
 
-export const interrupt = (fiber: Fiber<unknown, unknown>) => perform("fiber/interrupt", fiber);
+export const interrupt = (fiber: Fiber<unknown, unknown>) =>
+  perform<void, InterruptOp>(INTERRUPT_ID, fiber);
 
-const interruptSelf = perform("fiber/interrupt", undefined) as Kyoot<never, Ops<"fiber/interrupt">>;
+const interruptSelf = perform<never, InterruptOp>(INTERRUPT_ID, undefined);
 
-export const fromExit = <E, A>(
-  exit: Exit<E, A>,
-): Kyoot<A, MergeAll<FailRow<E> | Ops<"fiber/interrupt">>> => {
+export const fromExit = <E, A>(exit: Exit<E, A>): Kyoot<A, FailRow<E> | InterruptOp> => {
   if (exit.ok) return succeed(exit.value);
   switch (exit.cause._tag) {
     case "Fail":
@@ -70,12 +91,10 @@ export const fromExit = <E, A>(
   }
 };
 
-export const join = <A, E>(
-  fiber: Fiber<A, E>,
-): Kyoot<A, MergeAll<Ops<"fiber/join" | "fiber/interrupt"> | FailRow<E>>> =>
+export const join = <A, E>(fiber: Fiber<A, E>): Kyoot<A, JoinOp | InterruptOp | FailRow<E>> =>
   wait(fiber).flatMap(fromExit) as never;
 
-export const yieldNow = perform("fiber/yield", undefined);
+export const yieldNow = perform<void, YieldOp>(YIELD_ID, undefined);
 
 export class Timeout {
   readonly _tag = "Timeout";
@@ -85,11 +104,9 @@ export class Timeout {
   }
 }
 
-type Spawning = Ops<"fiber/fork" | "fiber/join" | "fiber/interrupt">;
-
 type Outcome = Result<unknown, unknown>;
 
-const caught = (k: AnyKyoot) => Fail.run(k) as Kyoot<Outcome, {}>;
+const caught = (k: AnyKyoot) => Fail.run(k) as Kyoot<Outcome, never>;
 
 const first = (
   programs: ReadonlyArray<AnyKyoot>,
@@ -121,16 +138,16 @@ export function race<A, B, S1 extends Row, S2 extends Row>(
   a: Kyoot<A, S1>,
   b: Kyoot<B, S2>,
   options: RaceOptions = {},
-): Kyoot<A | B, MergeAll<Spawning | Bubbled<S1> | Bubbled<S2> | FailRow<FailOf<S1> | FailOf<S2>>>> {
+): Kyoot<A | B, Spawning | Bubbled<S1> | Bubbled<S2> | FailRow<FailPayload<S1> | FailPayload<S2>>> {
   return first([a, b], options.names) as never;
 }
 
 type AllOptions = { readonly concurrency?: number; readonly names?: ReadonlyArray<string> };
 
-export function all<A, S extends Row = {}>(
+export function all<A, S extends Row = never>(
   programs: ReadonlyArray<Kyoot<A, S>>,
   options: AllOptions = {},
-): Kyoot<A[], MergeAll<Spawning | Bubbled<S> | FailRow<FailOf<S>>>> {
+): Kyoot<A[], Spawning | Bubbled<S> | FailRow<FailPayload<S>>> {
   return gen(function* () {
     const n = programs.length;
     if (n === 0) return [];
@@ -172,7 +189,7 @@ export function timeout<A, S extends Row>(
   ms: number,
   program: Kyoot<A, S>,
   options: TimeoutOptions = {},
-): Kyoot<A, MergeAll<Spawning | Ops<"clock/sleep"> | Bubbled<S> | FailRow<FailOf<S> | Timeout>>> {
+): Kyoot<A, Spawning | SleepOp | Bubbled<S> | FailRow<FailPayload<S> | Timeout>> {
   const timer = sleep(ms).flatMap(() => Fail.fail(new Timeout(ms)));
   const { name } = options;
   return first([program, timer], name === undefined ? undefined : [name, `${name}.timer`]) as never;

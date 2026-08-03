@@ -19,13 +19,17 @@ const makeVar = <V, const Id extends string = string>(id: Id) => {
       Kyoot.gen(function* () {
         let value = initial;
         let scoped: Kyoot<A, any> = k as Kyoot<A, any>;
-        scoped = getFx.handle(() => value)(scoped) as Kyoot<A, any>;
-        scoped = setFx.handle((v) => {
-          value = v;
-        })(scoped) as Kyoot<A, any>;
-        scoped = updateFx.handle((f) => {
-          value = f(value);
-        })(scoped) as Kyoot<A, any>;
+        scoped = getFx.handle(() => Kyoot.succeed(value))(scoped) as Kyoot<A, any>;
+        scoped = setFx.handle((v) =>
+          Kyoot.sync(() => {
+            value = v;
+          }),
+        )(scoped) as Kyoot<A, any>;
+        scoped = updateFx.handle((f) =>
+          Kyoot.sync(() => {
+            value = f(value);
+          }),
+        )(scoped) as Kyoot<A, any>;
         const a = yield* scoped;
         return [a, value] as const;
       }) as never;
@@ -67,7 +71,7 @@ test("defects bypass Fail.catchAll", () => {
     .map(() => {
       throw boom;
     })
-    .pipe(Fail.catchAll(() => "recovered"));
+    .pipe(Fail.catchAll(() => Kyoot.succeed("recovered")));
   assert.throws(
     () => Kyoot.runSync(k),
     (e) => e === boom,
@@ -78,7 +82,7 @@ test("Fail.catchAll replaces a typed failure with a new computation", () => {
   const k = Kyoot.gen(function* () {
     yield* Fail.fail("bad");
     return "unreachable";
-  }).pipe(Fail.catchAll((e: string) => `caught ${e}`));
+  }).pipe(Fail.catchAll((e: string) => Kyoot.succeed(`caught ${e}`)));
   assert.equal(Kyoot.runSync(k), "caught bad");
 });
 
@@ -121,7 +125,7 @@ class Timeout {
 test("Fail.catchTag: handles one tag and re-fails the rest", () => {
   const prog = (e: NotFound | Timeout) =>
     Fail.fail(e).pipe(
-      Fail.catchTag("NotFound", () => "recovered"),
+      Fail.catchTag("NotFound", () => Kyoot.succeed("recovered")),
       Fail.run,
     );
   assert.deepEqual(Kyoot.runSync(prog(new NotFound())), { ok: true, value: "recovered" });

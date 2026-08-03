@@ -13,17 +13,21 @@ const Tidy = effect<string, void>()("tidy");
 // RandFx shares Random's "random" key, so its handlers answer Random.int/next.
 const RandFx = effect<void, number>()("random");
 
-const seeded = (seed: number) =>
-  Kyoot.perRun(() => {
-    let s = seed;
-    return RandFx.handle(() => {
-      let t = (s + 0x6d2b79f5) | 0;
-      t = Math.imul(t ^ (t >>> 15), t | 1);
-      t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-      s = s + 0x6d2b79f5;
-      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+const seeded =
+  (seed: number) =>
+  <A, S extends Row>(k: Kyoot<A, S>) =>
+    Kyoot.defer(() => {
+      let s = seed;
+      return RandFx.handle(() =>
+        Kyoot.sync(() => {
+          let t = (s + 0x6d2b79f5) | 0;
+          t = Math.imul(t ^ (t >>> 15), t | 1);
+          t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+          s = s + 0x6d2b79f5;
+          return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+        }),
+      )(k);
     });
-  });
 
 const makeVar = <V, const Id extends string = string>(id: Id) => {
   const getFx = effect<void, V>()(`var/${id}/get`);
@@ -40,13 +44,17 @@ const makeVar = <V, const Id extends string = string>(id: Id) => {
       Kyoot.gen(function* () {
         let value = initial;
         let scoped: Kyoot<A, any> = k as Kyoot<A, any>;
-        scoped = getFx.handle(() => value)(scoped) as Kyoot<A, any>;
-        scoped = setFx.handle((v) => {
-          value = v;
-        })(scoped) as Kyoot<A, any>;
-        scoped = updateFx.handle((f) => {
-          value = f(value);
-        })(scoped) as Kyoot<A, any>;
+        scoped = getFx.handle(() => Kyoot.succeed(value))(scoped) as Kyoot<A, any>;
+        scoped = setFx.handle((v) =>
+          Kyoot.sync(() => {
+            value = v;
+          }),
+        )(scoped) as Kyoot<A, any>;
+        scoped = updateFx.handle((f) =>
+          Kyoot.sync(() => {
+            value = f(value);
+          }),
+        )(scoped) as Kyoot<A, any>;
         const a = yield* scoped;
         return [a, value] as const;
       }) as never;
@@ -183,7 +191,7 @@ test("journal: a program that finishes before the journal ends throws Diverged",
 
 test("journal: abandoning a step does not run cleanup, and reusing a step throws", () => {
   const events: string[] = [];
-  const program = Ask("n").pipe(Kyoot.ensuring(() => events.push("cleanup")));
+  const program = Ask("n").pipe(Kyoot.ensuring(Kyoot.sync(() => events.push("cleanup"))));
   const a = pending(Journal.step(program));
   a.resume("x");
   assert.deepEqual(events, ["cleanup"]);

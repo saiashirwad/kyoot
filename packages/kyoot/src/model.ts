@@ -1,5 +1,7 @@
 import type { MergeAll, Row } from "./types.ts";
 
+export const FAIL_KEY = "fail" as const;
+
 export type AnyKyoot = Kyoot<any, any>;
 
 export type RuntimeResume = ((value: any) => AnyKyoot) & {
@@ -7,7 +9,8 @@ export type RuntimeResume = ((value: any) => AnyKyoot) & {
 };
 
 export type OnOp = ((payload: any, resume: RuntimeResume, past: number) => AnyKyoot) & {
-  direct?: (payload: any) => unknown;
+  local?: boolean;
+  atomic?: boolean;
 };
 
 interface Pipeable {

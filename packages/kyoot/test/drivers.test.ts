@@ -14,7 +14,7 @@ const program = Kyoot.gen(function* () {
 
 test("drivers: the same program runs under Sim.run", () => {
   const simLookup = Lookup.handle((name) =>
-    name === "slow" ? Clock.sleep(60_000).map(() => 1) : 2,
+    name === "slow" ? Clock.sleep(60_000).map(() => 1) : Kyoot.succeed(2),
   );
   const simulated = Sim.run(program.pipe(simLookup), { seed: 0 });
   assert.deepEqual(simulated.exit, { ok: true, value: [2, "Timeout"] });
@@ -28,7 +28,8 @@ test("handlers cross forks automatically, including nested forks", () => {
     const f = yield* Fiber.fork(Fiber.fork(child).flatMap(Fiber.join));
     return [yield* Name(), yield* Fiber.join(f)];
   });
-  const named = <A, S extends Row>(k: Kyoot<A, S>) => k.pipe(Name.handle(() => "kyoot"));
+  const named = <A, S extends Row>(k: Kyoot<A, S>) =>
+    k.pipe(Name.handle(() => Kyoot.succeed("kyoot")));
   const r = Sim.run(tree.pipe(named), { seed: 0 });
   assert.ok(r.exit.ok);
   assert.deepEqual(r.exit.value, ["kyoot", "child sees kyoot"]);
@@ -43,7 +44,7 @@ test("sim: ordinary handlers answer any declared key across forks", () => {
   });
   const r = Sim.run(
     both.pipe(
-      Get.handle((k) => k.length),
+      Get.handle((k) => Kyoot.succeed(k.length)),
       Model.handle(() => Clock.sleep(1_200).map(() => "hello")),
     ),
     { seed: 1 },

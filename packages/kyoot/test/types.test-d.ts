@@ -73,7 +73,7 @@ type _timedFail = Expect<Equal<Payload<RowsOf<typeof timed>, "fail">, Timeout>>;
 const greeted = Kyoot.gen(function* () {
   const g = yield* Greeter();
   return g.greet("kyoot");
-}).pipe(Greeter.handle(() => ({ greet: (n) => `hi ${n}` })));
+}).pipe(Greeter.handle(() => Kyoot.succeed({ greet: (n) => `hi ${n}` })));
 const g1: string = Kyoot.runSync(greeted);
 // @ts-expect-error handle returns A, not a tuple
 const g2: [string, Greeter] = Kyoot.runSync(greeted);
@@ -92,8 +92,12 @@ const counted = Kyoot.defer(() => {
     return yield* GetTotal();
   })
     .pipe(
-      GetTotal.handle(() => total),
-      UpdateTotal.handle((n) => void (total = n)),
+      GetTotal.handle(() => Kyoot.succeed(total)),
+      UpdateTotal.handle((n) =>
+        Kyoot.sync(() => {
+          total = n;
+        }),
+      ),
     )
     .map((v) => [v, total] as const);
 });
@@ -105,7 +109,13 @@ const emitted = Kyoot.defer(() => {
     yield* Emit("a");
     return 1;
   })
-    .pipe(Emit.handle((s) => void seen.push(s)))
+    .pipe(
+      Emit.handle((s) =>
+        Kyoot.sync(() => {
+          seen.push(s);
+        }),
+      ),
+    )
     .map((n) => [n, seen] as const);
 });
 const e1: readonly [number, string[]] = Kyoot.runSync(emitted);
@@ -120,7 +130,7 @@ const Ask = effect<{ q: string }, number>()("ask");
 const asked = Ask({ q: "n?" }).map((n) => n + 1);
 type _askRow = Expect<Equal<RowsOf<typeof asked>, { ask: Op<{ q: string }, number> }>>;
 const answered: number = asked.pipe(
-  Ask.handle(({ q }) => q.length),
+  Ask.handle(({ q }) => Kyoot.succeed(q.length)),
   Kyoot.runSync,
 );
 // @ts-expect-error direct handle return is typed to the answer
@@ -201,7 +211,7 @@ type _emitRow = Expect<Equal<RowsOf<typeof emittedOne>, { emit: Op<string, void>
 
 const scoped = Kyoot.succeed(1).pipe(Kyoot.ensuring(Clock.sleep(1)));
 type _scopedKeys = Expect<Equal<keyof RowsOf<typeof scoped>, "clock/sleep">>;
-const plainScoped = Kyoot.succeed(1).pipe(Kyoot.ensuring(() => {}));
+const plainScoped = Kyoot.succeed(1).pipe(Kyoot.ensuring(Kyoot.sync(() => {})));
 type _plainScopedKeys = Expect<Equal<keyof RowsOf<typeof plainScoped>, never>>;
 
 const needsGreeter = Kyoot.gen(function* () {
@@ -218,12 +228,12 @@ type _needyKeys = Expect<
 // @ts-expect-error runSync names what no handler answers: Unhandled<"fiber/fork" | "env/greeter" | "clock/sleep">
 Kyoot.runSync(forkedNeedy);
 
-const providedNeedy = forkedNeedy.pipe(Greeter.handle(() => ({ greet: (n) => n })));
+const providedNeedy = forkedNeedy.pipe(Greeter.handle(() => Kyoot.succeed({ greet: (n) => n })));
 type _providedNeedyKeys = Expect<
   Equal<keyof RowsOf<typeof providedNeedy>, "fiber/fork" | "clock/sleep">
 >;
 
-const ready = needsGreeter.pipe(Greeter.handle(() => ({ greet: (n) => n })));
+const ready = needsGreeter.pipe(Greeter.handle(() => Kyoot.succeed({ greet: (n) => n })));
 const forkedReady = Fiber.fork(ready);
 type _forkReadyKeys = Expect<Equal<keyof RowsOf<typeof forkedReady>, "fiber/fork" | "clock/sleep">>;
 declare const needy: ValueOf<typeof forkedReady>;
@@ -271,10 +281,10 @@ const provided = usesDb.pipe(
   ),
 );
 type _providedRow = Expect<Equal<keyof RowsOf<typeof provided>, "env/config">>;
-const wired = provided.pipe(Config.handle(() => ({ url: "" })));
+const wired = provided.pipe(Config.handle(() => Kyoot.succeed({ url: "" })));
 type _wiredRow = Expect<Equal<keyof RowsOf<typeof wired>, never>>;
 const backwards = usesDb.pipe(
-  Config.handle(() => ({ url: "" })),
+  Config.handle(() => Kyoot.succeed({ url: "" })),
   DbQuery.handle((sql) => Config().map(() => sql)),
 );
 type _backwardsRow = Expect<Equal<keyof RowsOf<typeof backwards>, "env/config">>;
@@ -343,7 +353,7 @@ if (!askStep.done) {
   askStep.resume("one");
 }
 
-const answeredRow = asked.pipe(Ask.handle(({ q }) => q.length));
+const answeredRow = asked.pipe(Ask.handle(({ q }) => Kyoot.succeed(q.length)));
 type _answeredRow = Expect<Equal<keyof RowsOf<typeof answeredRow>, never>>;
 // @ts-expect-error handle types return value from the declaration
 asked.pipe(Ask.handle(() => "no"));
@@ -364,14 +374,14 @@ const both = Kyoot.gen(function* () {
 });
 type _bothRows = Expect<Equal<keyof RowsOf<typeof both>, "group/peek" | "group/poke">>;
 const grouped = both.pipe(
-  GroupPeek.handle(() => 1),
-  GroupPoke.handle((s) => (s.length === 0 ? undefined : undefined)),
+  GroupPeek.handle(() => Kyoot.succeed(1)),
+  GroupPoke.handle((s) => Kyoot.succeed(s.length === 0 ? undefined : undefined)),
 );
 type _grouped = Expect<Equal<RowsOf<typeof grouped>, {}>>;
 
 const logging = both.pipe(
   GroupPeek.handle(() => Fail.fail("no" as const)),
-  GroupPoke.handle(() => undefined),
+  GroupPoke.handle(() => Kyoot.succeed(undefined)),
 );
 type _logging = Expect<Equal<keyof RowsOf<typeof logging>, "fail">>;
 // @ts-expect-error answer is typed from the declaration
@@ -383,8 +393,8 @@ GroupPoke.handle((_s: number) => {});
 const Other = effect<void, string>()("group/peek");
 Other().pipe(
   // @ts-expect-error the program's row must hold the group's effects at their declared types
-  GroupPeek.handle(() => 1),
-  GroupPoke.handle(() => undefined),
+  GroupPeek.handle(() => Kyoot.succeed(1)),
+  GroupPoke.handle(() => Kyoot.succeed(undefined)),
 );
 
 declare const first: boolean;

@@ -23,13 +23,17 @@ const makeVar = <V, const Id extends string = string>(id: Id) => {
       Kyoot.gen(function* () {
         let value = initial;
         let scoped: Kyoot<A, any> = k as Kyoot<A, any>;
-        scoped = getFx.handle(() => value)(scoped) as Kyoot<A, any>;
-        scoped = setFx.handle((v) => {
-          value = v;
-        })(scoped) as Kyoot<A, any>;
-        scoped = updateFx.handle((f) => {
-          value = f(value);
-        })(scoped) as Kyoot<A, any>;
+        scoped = getFx.handle(() => Kyoot.succeed(value))(scoped) as Kyoot<A, any>;
+        scoped = setFx.handle((v) =>
+          Kyoot.sync(() => {
+            value = v;
+          }),
+        )(scoped) as Kyoot<A, any>;
+        scoped = updateFx.handle((f) =>
+          Kyoot.sync(() => {
+            value = f(value);
+          }),
+        )(scoped) as Kyoot<A, any>;
         const a = yield* scoped;
         return [a, value] as const;
       }) as never;
@@ -106,7 +110,7 @@ test("step: raise throws at the operation, where the program can catch it", () =
 test("step: an error the program does not catch leaves through the driver", () => {
   const boom = new Error("boom");
   const events: string[] = [];
-  const program = Ask("n").pipe(Kyoot.ensuring(() => events.push("cleanup")));
+  const program = Ask("n").pipe(Kyoot.ensuring(Kyoot.sync(() => events.push("cleanup"))));
   assert.throws(
     () => pending(Kyoot.step(program)).raise(boom),
     (e) => e === boom,
@@ -123,7 +127,7 @@ test("step: cancel runs finally blocks and ensuring, innermost first", () => {
       events.push("finally");
     }
   });
-  const program = inner.pipe(Kyoot.ensuring(() => events.push("ensuring")));
+  const program = inner.pipe(Kyoot.ensuring(Kyoot.sync(() => events.push("ensuring"))));
   assert.deepEqual(pending(Kyoot.step(program)).cancel(), { done: true, value: undefined });
   assert.deepEqual(events, ["finally", "ensuring"]);
 });
@@ -183,7 +187,9 @@ test("step: disposing abandons cleanup that waits on an effect, and still closes
 
 test("step: disposing a used step does nothing", () => {
   const events: string[] = [];
-  const first = pending(Kyoot.step(Ask("n").pipe(Kyoot.ensuring(() => events.push("cleanup")))));
+  const first = pending(
+    Kyoot.step(Ask("n").pipe(Kyoot.ensuring(Kyoot.sync(() => events.push("cleanup"))))),
+  );
   assert.deepEqual(first.resume(1), { done: true, value: 1 });
   first[Symbol.dispose]();
   assert.deepEqual(events, ["cleanup"]);

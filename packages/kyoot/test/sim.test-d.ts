@@ -52,7 +52,7 @@ type _now = Expect<Equal<RowsOf<typeof Clock.now>, { "clock/now": Op<void, numbe
 const GetCount = effect<void, number>()("count/get");
 const counting = Fiber.fork(GetCount());
 type _countRows = Expect<Equal<keyof RowsOf<typeof counting>, "fiber/fork" | "count/get">>;
-const counted = Fiber.fork(GetCount().pipe(GetCount.handle(() => 0)));
+const counted = Fiber.fork(GetCount().pipe(GetCount.handle(() => Kyoot.succeed(0))));
 type _countHandled = Expect<Equal<keyof RowsOf<typeof counted>, "fiber/fork">>;
 // @ts-expect-error count/get is still unhandled
 Sim.run(counting, { seed: 1 });
@@ -61,7 +61,7 @@ const via = effect<void, number>()("async")();
 // @ts-expect-error Unhandled<"async">
 Sim.run(via, { seed: 1 });
 
-const answerDb = Get.handle((key) => key.length);
+const answerDb = Get.handle((key) => Kyoot.succeed(key.length));
 const r = Sim.run(joined.pipe(answerDb), { seed: 1 });
 const _exit: Sim.SimExit<Nope, number> = r.exit;
 // @ts-expect-error io/db.get is still unhandled

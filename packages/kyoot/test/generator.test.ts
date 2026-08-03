@@ -16,8 +16,8 @@ type ResourceOp = {
 
 const ResFx = effect<ResourceOp, unknown>()("resource");
 
-const acquireRes = <R>(open: Kyoot<R, any>, close: (r: R) => unknown): Kyoot<R, any> =>
-  ResFx({ open: open as never, close: Kyoot.lift(close) as never }) as never;
+const acquireRes = <R>(open: Kyoot<R, any>, close: (r: R) => Kyoot<unknown, any>): Kyoot<R, any> =>
+  ResFx({ open: open as never, close: close as never }) as never;
 
 const runRes = (k: Kyoot<any, any>): Kyoot<any, {}> =>
   Kyoot.gen(function* () {
@@ -196,7 +196,7 @@ test("generator: finally still runs on normal completion and on a thrown error",
 test("generator: finally runs before an outer Resource releases", () => {
   const events: string[] = [];
   const prog = Kyoot.gen(function* () {
-    yield* Resource.acquire(Kyoot.succeed("conn"), () => events.push("release"));
+    yield* Resource.acquire(Kyoot.succeed("conn"), () => Kyoot.sync(() => events.push("release")));
     try {
       yield* Fail.fail("stop");
     } finally {
@@ -217,7 +217,12 @@ test("generator: a finally may perform effects while its frame is cancelled", ()
       events.push("after the effect");
     }
   }).pipe(
-    Cleanup.handle(() => void events.push("cleanup handled")),
+    Cleanup.handle(() =>
+      Kyoot.sync((): undefined => {
+        events.push("cleanup handled");
+        return undefined;
+      }),
+    ),
     Fail.run,
   );
   assert.deepEqual(Kyoot.runSync(prog), { ok: false, cause: { _tag: "Fail", error: "stop" } });
@@ -231,7 +236,7 @@ test("generator: a finally that throws is a defect, raised after the rest of the
     throw boom;
   };
   const prog = Kyoot.gen(function* () {
-    yield* Resource.acquire(Kyoot.succeed("conn"), () => events.push("release"));
+    yield* Resource.acquire(Kyoot.succeed("conn"), () => Kyoot.sync(() => events.push("release")));
     try {
       yield* Fail.fail("stop");
     } finally {
@@ -404,7 +409,7 @@ test("generator: the outer error also wins when the machine stops with a stack",
 test("generator: a handler that discards the resume token still drops the continuation", () => {
   const events: string[] = [];
   const prog = Kyoot.gen(function* () {
-    yield* Resource.acquire(Kyoot.succeed(1), () => events.push("release"));
+    yield* Resource.acquire(Kyoot.succeed(1), () => Kyoot.sync(() => events.push("release")));
     try {
       yield* Hold(undefined);
     } finally {
@@ -455,7 +460,7 @@ test("generator: a dropped continuation releases its resources when the machine 
   const held = Kyoot.gen(function* () {
     try {
       yield* Kyoot.gen(function* () {
-        yield* Resource.acquire(Kyoot.succeed(1), () => events.push("release"));
+        yield* Resource.acquire(Kyoot.succeed(1), () => Kyoot.sync(() => events.push("release")));
         yield* Hold(undefined);
       }).pipe(Resource.run);
     } finally {
@@ -487,7 +492,9 @@ test("generator: an abort during cleanup replaces the error a finally raised", (
     yield* Resource.acquire(Kyoot.succeed("outer"), () => Cleanup(undefined));
     try {
       yield* Kyoot.gen(function* () {
-        yield* Resource.acquire(Kyoot.succeed("inner"), () => events.push("inner release"));
+        yield* Resource.acquire(Kyoot.succeed("inner"), () =>
+          Kyoot.sync(() => events.push("inner release")),
+        );
         yield* Stop("now");
       }).pipe(Resource.run);
     } finally {

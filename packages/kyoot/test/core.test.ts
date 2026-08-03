@@ -12,14 +12,16 @@ type LogEntry = { readonly level: "debug" | "info" | "warn" | "error"; readonly 
 const LogFx = effect<LogEntry, void>()("log");
 
 const collectVoid =
-  <P>(handle: (onOp: (payload: P) => void) => (k: Kyoot<any, any>) => Kyoot<any, any>) =>
+  <P>(handle: (onOp: (payload: P) => Kyoot<void, {}>) => (k: Kyoot<any, any>) => Kyoot<any, any>) =>
   (k: Kyoot<any, any>): Kyoot<any, {}> =>
     Kyoot.gen(function* () {
       const seen: P[] = [];
       const a = yield* k.pipe(
-        handle((p) => {
-          seen.push(p);
-        }),
+        handle((p) =>
+          Kyoot.sync(() => {
+            seen.push(p);
+          }),
+        ),
       );
       return [a, seen] as const;
     }) as never;
@@ -51,13 +53,17 @@ const makeVar = <V, const Id extends string = string>(id: Id) => {
       Kyoot.gen(function* () {
         let value = initial;
         let scoped: Kyoot<A, any> = k as Kyoot<A, any>;
-        scoped = getFx.handle(() => value)(scoped) as Kyoot<A, any>;
-        scoped = setFx.handle((v) => {
-          value = v;
-        })(scoped) as Kyoot<A, any>;
-        scoped = updateFx.handle((f) => {
-          value = f(value);
-        })(scoped) as Kyoot<A, any>;
+        scoped = getFx.handle(() => Kyoot.succeed(value))(scoped) as Kyoot<A, any>;
+        scoped = setFx.handle((v) =>
+          Kyoot.sync(() => {
+            value = v;
+          }),
+        )(scoped) as Kyoot<A, any>;
+        scoped = updateFx.handle((f) =>
+          Kyoot.sync(() => {
+            value = f(value);
+          }),
+        )(scoped) as Kyoot<A, any>;
         const a = yield* scoped;
         return [a, value] as const;
       }) as never;
@@ -81,8 +87,8 @@ type ResourceOp = {
 
 const ResFx = effect<ResourceOp, unknown>()("resource");
 
-const acquireRes = <R>(open: Kyoot<R, any>, close: (r: R) => unknown): Kyoot<R, any> =>
-  ResFx({ open: open as never, close: Kyoot.lift(close) as never }) as never;
+const acquireRes = <R>(open: Kyoot<R, any>, close: (r: R) => Kyoot<unknown, any>): Kyoot<R, any> =>
+  ResFx({ open: open as never, close: close as never }) as never;
 
 const runRes = (k: Kyoot<any, any>): Kyoot<any, {}> =>
   Kyoot.gen(function* () {
@@ -384,22 +390,47 @@ test("a throw inside onOp is a defect raised where the handler is installed", ()
   const handled = makeHandler("myfx", body as never, () => {
     throw boom;
   });
-  const k = handled.pipe(Kyoot.catchDefect((d) => (d === boom ? "caught" : "wrong")));
+  const k = handled.pipe(Kyoot.catchDefect((d) => Kyoot.succeed(d === boom ? "caught" : "wrong")));
   assert.equal(Kyoot.runSync(k as never), "caught");
+  assert.deepEqual(events, ["finally"]);
+});
+
+test("a throw inside a handle callback is a defect raised where the handler is installed", () => {
+  const boom = new Error("boom");
+  const events: string[] = [];
+  const Ask = effect<string, number>()("ask/handle-throw");
+  const body = Kyoot.gen(function* () {
+    try {
+      yield* Ask("n");
+    } catch {
+      events.push("the op's own catch");
+    } finally {
+      events.push("finally");
+    }
+  });
+  const handled = body.pipe(
+    Ask.handle((): Kyoot<never, {}> => {
+      throw boom;
+    }),
+  );
+  const k = handled.pipe(Kyoot.catchDefect((d) => Kyoot.succeed(d === boom ? "caught" : "wrong")));
+  assert.equal(Kyoot.runSync(k), "caught");
   assert.deepEqual(events, ["finally"]);
 });
 
 test("resume.with continues the program at the op, where its own handlers see it", () => {
   const Fetch = effect<string, string, { fail: Op<string, never> }>()("fetch");
-  const program = Fetch("a").pipe(Fail.catchAll((e: string) => `caught ${e}`));
+  const program = Fetch("a").pipe(Fail.catchAll((e: string) => Kyoot.succeed(`caught ${e}`)));
   const failing = Fetch.handle((url) => Fail.fail(`no ${url}`));
   assert.equal(Kyoot.runSync(program.pipe(failing)), "caught no a");
 });
 
 test("intercept answers some ops and performs the rest for the handler outside", () => {
   const Fetch = effect<string, string>()("fetch");
-  const cache = Fetch.intercept((url, next) => (url === "hot" ? "cached" : next(url)));
-  const live = Fetch.handle((url) => `fetched ${url}`);
+  const cache = Fetch.intercept((url, next) =>
+    url === "hot" ? Kyoot.succeed("cached") : next(url),
+  );
+  const live = Fetch.handle((url) => Kyoot.succeed(`fetched ${url}`));
   const program = Kyoot.gen(function* () {
     return [yield* Fetch("hot"), yield* Fetch("cold")];
   });
@@ -414,7 +445,7 @@ test("stacked intercepts each see the op once, innermost first", () => {
     tag("inner"),
     tag("middle"),
     tag("outer"),
-    Ask.handle((q) => q),
+    Ask.handle((q) => Kyoot.succeed(q)),
   );
   assert.equal(Kyoot.runSync(k), "q>inner>middle>outer");
   assert.deepEqual(seen, ["inner", "middle", "outer"]);
@@ -428,12 +459,14 @@ test("an intercept keeps its state in a closure made per run", () => {
       return yield* k.pipe(
         Fetch.intercept((url, next) => {
           const hit = cache.get(url);
-          return hit !== undefined ? hit : next(url).map((a) => (cache.set(url, a), a));
+          return hit !== undefined
+            ? Kyoot.succeed(hit)
+            : next(url).map((a) => (cache.set(url, a), a));
         }),
       );
     });
   let calls = 0;
-  const live = Fetch.handle((url) => `${url}#${++calls}`);
+  const live = Fetch.handle((url) => Kyoot.succeed(`${url}#${++calls}`));
   const program = Kyoot.gen(function* () {
     return [yield* Fetch("a"), yield* Fetch("a"), yield* Fetch("b")];
   });
@@ -446,9 +479,11 @@ const virtualClock = (k: Kyoot<any, any>): Kyoot<any, {}> =>
   Kyoot.gen(function* () {
     let elapsed = 0;
     const a = yield* k.pipe(
-      Clock.sleep.handle((ms) => {
-        elapsed += ms;
-      }),
+      Clock.sleep.handle((ms) =>
+        Kyoot.sync(() => {
+          elapsed += ms;
+        }),
+      ),
     );
     return [a, elapsed] as const;
   }) as never;
@@ -458,7 +493,7 @@ test("Clock, Log, and Random intercept: scale time, redact, fix the dice", () =>
   const redact = Log.intercept((e, next) =>
     next({ ...e, message: e.message.replace(/\d{4}/g, "****") }),
   );
-  const loaded = RandFx.intercept(() => 0.5);
+  const loaded = RandFx.intercept(() => Kyoot.succeed(0.5));
   const program = Kyoot.gen(function* () {
     yield* Clock.sleep(1000);
     yield* Log.info("card 4242");
@@ -496,10 +531,12 @@ test("Emit intercept rewrites values", () => {
 });
 
 test("Fail.intercept sees a failure on its way out and passes it on", () => {
-  const tap = Fail.intercept(function* (e: string, next) {
-    yield* Log.error(e);
-    return yield* next(`${e}!`);
-  });
+  const tap = Fail.intercept((e: string, next) =>
+    Kyoot.gen(function* () {
+      yield* Log.error(e);
+      return yield* next(`${e}!`);
+    }),
+  );
   const [r, logs] = Fail.fail("boom").pipe(tap, Fail.run, Log.collect, Kyoot.runSync);
   assert.equal(r.ok, false);
   if (!r.ok) assert.deepEqual(r.cause, { _tag: "Fail", error: "boom!" });
@@ -517,7 +554,7 @@ test("a local env intercept wraps the handler the outside provides", () => {
   assert.equal(
     program.pipe(
       loud,
-      DbFx.handle(() => ({ find: () => "ada" })),
+      DbFx.handle(() => Kyoot.succeed({ find: () => "ada" })),
       Kyoot.runSync,
     ),
     "ADA",
@@ -534,7 +571,9 @@ test("Var intercept validates a set; the failure lands at the set", () => {
   );
   const program = Kyoot.gen(function* () {
     yield* Balance.set(5);
-    const refused = yield* Balance.set(-1).pipe(Fail.catchTag("Negative", () => "refused"));
+    const refused = yield* Balance.set(-1).pipe(
+      Fail.catchTag("Negative", () => Kyoot.succeed("refused")),
+    );
     return [yield* Balance.get, refused];
   });
   const [[v, refused], final] = program.pipe(guard, Balance.run(0), Fail.orThrow, Kyoot.runSync);
@@ -551,8 +590,8 @@ test("Resource intercept sees each acquisition and can wrap its open", () => {
     });
   });
   const program = Kyoot.gen(function* () {
-    yield* Resource.acquire(Kyoot.succeed("a"), () => events.push("close a"));
-    yield* Resource.acquire(Kyoot.succeed("b"), () => events.push("close b"));
+    yield* Resource.acquire(Kyoot.succeed("a"), () => Kyoot.sync(() => events.push("close a")));
+    yield* Resource.acquire(Kyoot.succeed("b"), () => Kyoot.sync(() => events.push("close b")));
   });
   program.pipe(audit, Resource.run, Kyoot.runSync);
   assert.deepEqual(events, ["acquire", "opened a", "acquire", "opened b", "close b", "close a"]);
@@ -608,10 +647,12 @@ test("two effects over shared state handle independently", () => {
   assert.equal(
     Kyoot.runSync(
       program.pipe(
-        Get.handle(() => store.get("total") ?? 0),
-        Put.handle((n) => {
-          store.set("total", (store.get("total") ?? 0) + n);
-        }),
+        Get.handle(() => Kyoot.succeed(store.get("total") ?? 0)),
+        Put.handle((n) =>
+          Kyoot.sync(() => {
+            store.set("total", (store.get("total") ?? 0) + n);
+          }),
+        ),
       ),
     ),
     5,
@@ -621,9 +662,11 @@ test("two effects over shared state handle independently", () => {
 test("generator callbacks work uniformly in handle, intercept, control, catchAll, and acquire", () => {
   const Fetch = effect<string, string>()("fetch");
   const program = Kyoot.gen(function* () {
-    const conn = yield* Resource.acquire(Kyoot.succeed("db"), function* (c) {
-      yield* Log.info(`close:${c}`);
-    });
+    const conn = yield* Resource.acquire(Kyoot.succeed("db"), (c) =>
+      Kyoot.gen(function* () {
+        yield* Log.info(`close:${c}`);
+      }),
+    );
     const value = yield* Fetch(conn);
     if (value === "bad") yield* Fail.fail("boom");
     return value;
@@ -631,20 +674,26 @@ test("generator callbacks work uniformly in handle, intercept, control, catchAll
 
   const [value, logs] = Kyoot.runSync(
     program.pipe(
-      Fetch.intercept(function* (url, next) {
-        yield* Log.info(`before:${url}`);
-        const res = yield* next(`${url}!`);
-        yield* Log.info(`after:${res}`);
-        return res;
-      }),
-      Fetch.handle(function* (url) {
-        yield* Log.info(`handle:${url}`);
-        return "bad";
-      }),
-      Fail.catchAll(function* (e: string) {
-        yield* Log.warn(`caught:${e}`);
-        return "recovered";
-      }),
+      Fetch.intercept((url, next) =>
+        Kyoot.gen(function* () {
+          yield* Log.info(`before:${url}`);
+          const res = yield* next(`${url}!`);
+          yield* Log.info(`after:${res}`);
+          return res;
+        }),
+      ),
+      Fetch.handle((url) =>
+        Kyoot.gen(function* () {
+          yield* Log.info(`handle:${url}`);
+          return "bad";
+        }),
+      ),
+      Fail.catchAll((e: string) =>
+        Kyoot.gen(function* () {
+          yield* Log.warn(`caught:${e}`);
+          return "recovered";
+        }),
+      ),
       Resource.run,
       Log.collect,
     ),
@@ -657,12 +706,13 @@ test("generator callbacks work uniformly in handle, intercept, control, catchAll
   );
 });
 
-test("Kyoot.perRun and Kyoot.defer isolate state per run across handle and intercept", () => {
+test("Kyoot.defer isolates state per run across handle", () => {
   const Ping = effect<void, number>()("ping");
-  const counter = Kyoot.perRun(() => {
-    let n = 0;
-    return Ping.handle(() => ++n);
-  });
+  const counter = <A, S extends Row>(k: Kyoot<A, S>) =>
+    Kyoot.defer(() => {
+      let n = 0;
+      return Ping.handle(() => Kyoot.succeed(++n))(k);
+    });
   const prog = Kyoot.gen(function* () {
     return [yield* Ping(), yield* Ping()];
   }).pipe(counter);
@@ -671,7 +721,7 @@ test("Kyoot.perRun and Kyoot.defer isolate state per run across handle and inter
 
   const deferred = Kyoot.defer(() => {
     let n = 0;
-    return Ping().pipe(Ping.handle(() => ++n));
+    return Ping().pipe(Ping.handle(() => Kyoot.succeed(++n)));
   });
   assert.equal(Kyoot.runSync(deferred), 1);
   assert.equal(Kyoot.runSync(deferred), 1);
@@ -685,5 +735,5 @@ test("void effects can be collected and discarded with local helpers", () => {
     return 42;
   });
   assert.deepEqual(Kyoot.runSync(prog.pipe(collectVoid<string>(Audit.handle))), [42, ["a", "b"]]);
-  assert.equal(Kyoot.runSync(prog.pipe(Audit.handle(() => undefined))), 42);
+  assert.equal(Kyoot.runSync(prog.pipe(Audit.handle(() => Kyoot.succeed(undefined)))), 42);
 });

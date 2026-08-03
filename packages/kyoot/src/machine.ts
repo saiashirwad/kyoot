@@ -1,4 +1,4 @@
-import { isKyoot, KyootImpl, makeHandler, makeOp, node, raise, succeed, unit } from "./core.ts";
+import { KyootImpl, makeHandler, node, raise, succeed, unit } from "./core.ts";
 import type { AnyKyoot, OnOp, RuntimeResume } from "./model.ts";
 
 export type Outcome = "done" | "suspended" | "yielded" | "preempt";
@@ -50,14 +50,12 @@ class HandlerFrame implements Frame {
   readonly value?: undefined;
   readonly key: PropertyKey;
   readonly onOp: OnOp;
-  readonly direct: OnOp["direct"];
   readonly index: number;
   readonly prev: HandlerFrame | undefined;
 
   constructor(key: PropertyKey, onOp: OnOp, index: number, prev: HandlerFrame | undefined) {
     this.key = key;
     this.onOp = onOp;
-    this.direct = onOp.direct;
     this.index = index;
     this.prev = prev;
   }
@@ -182,15 +180,36 @@ export class Machine {
   }
 
   snapshotHandlers(): ReadonlyArray<readonly [PropertyKey, OnOp]> {
+    return this.visibleHandlers().map((h) => [h.key, h.onOp] as const);
+  }
+
+  /**
+   * Handler frames visible at the current point. With a key: that key's
+   * chain, innermost first, skipping frames an active mask hides. Without:
+   * every visible frame in stack order, excluding local handlers.
+   */
+  private visibleHandlers(key?: PropertyKey): HandlerFrame[] {
     const stack = this.stack;
+    if (key !== undefined) {
+      let m = this.mask;
+      while (m !== undefined && stack[m.index] !== m) m = m.prev;
+      this.mask = m;
+      const frames: HandlerFrame[] = [];
+      for (let h = this.top(key); h !== undefined; h = h.prev) {
+        while (m !== undefined && m.handler.index > h.index) m = m.prev;
+        if (m !== undefined && h.index < m.index) continue;
+        frames.push(h);
+      }
+      return frames;
+    }
     const masks: Mask[] = [];
     for (let m = this.mask; m !== undefined; m = m.prev) {
       if (stack[m.index] === m) masks.push(m);
     }
-    const result: Array<readonly [PropertyKey, OnOp]> = [];
+    const frames: HandlerFrame[] = [];
     for (let i = 0; i < stack.length; i++) {
       const entry = stack[i];
-      if (!(entry instanceof HandlerFrame) || entry.key === "fail") continue;
+      if (!(entry instanceof HandlerFrame) || entry.onOp.local) continue;
       let hidden = false;
       for (let j = 0; j < masks.length; j++) {
         const m = masks[j]!;
@@ -199,21 +218,9 @@ export class Machine {
           break;
         }
       }
-      if (!hidden) result.push([entry.key, entry.onOp]);
+      if (!hidden) frames.push(entry);
     }
-    return result;
-  }
-
-  private hasHandler(key: PropertyKey): boolean {
-    const stack = this.stack;
-    let m = this.mask;
-    while (m !== undefined && stack[m.index] !== m) m = m.prev;
-    for (let h = this.top(key); h !== undefined; h = h.prev) {
-      while (m !== undefined && m.handler.index > h.index) m = m.prev;
-      if (m !== undefined && h.index < m.index) continue;
-      return true;
-    }
-    return false;
+    return frames;
   }
 
   push(entry: Entry): void {
@@ -269,17 +276,14 @@ export class Machine {
             this.current = new GenFrame(n.a()).value(undefined, this);
             break;
           case "op": {
-            if (
-              this.preempt &&
-              !this.allowNextOp &&
-              n.a !== "fail" &&
-              n.c === 0 &&
-              this.hasHandler(n.a)
-            ) {
-              this.key = n.a;
-              this.payload = n.b;
-              this.allowNextOp = true;
-              return "preempt";
+            if (this.preempt && !this.allowNextOp && n.c === 0) {
+              const seen = this.visibleHandlers(n.a)[0];
+              if (seen !== undefined && !seen.onOp.atomic) {
+                this.key = n.a;
+                this.payload = n.b;
+                this.allowNextOp = true;
+                return "preempt";
+              }
             }
             this.allowNextOp = false;
             const next = this.perform(n.a, n.b, n.c);
@@ -376,33 +380,13 @@ export class Machine {
   }
 
   private perform(key: PropertyKey, payload: unknown, skip: number): AnyKyoot | undefined {
+    const h = this.visibleHandlers(key)[skip];
+    if (h === undefined) return undefined;
     const stack = this.stack;
-    const past = skip;
-    let m = this.mask;
-    while (m !== undefined && stack[m.index] !== m) m = m.prev;
-    this.mask = m;
-    for (let h = this.top(key); h !== undefined; h = h.prev) {
-      while (m !== undefined && m.handler.index > h.index) m = m.prev;
-      if (m !== undefined && h.index < m.index) continue;
-      if (skip > 0) {
-        skip--;
-        continue;
-      }
-      if (h.direct !== undefined) {
-        const r = h.direct(payload);
-        if (!isKyoot(r)) return succeed(r);
-        const mask = new Mask(h, stack.length, this.mask);
-        this.mask = mask;
-        stack.push(mask);
-        const resume = resumer(mask);
-        return makeHandler("fail", r, (e) => resume.with(makeOp("fail", e))).flatMap(resume);
-      }
-      const mask = new Mask(h, stack.length, this.mask);
-      this.mask = mask;
-      stack.push(mask);
-      return h.onOp(payload, resumer(mask), past + 1);
-    }
-    return undefined;
+    const mask = new Mask(h, stack.length, this.mask);
+    this.mask = mask;
+    stack.push(mask);
+    return h.onOp(payload, resumer(mask), skip + 1);
   }
 
   private resumeAt(k: AnyKyoot): AnyKyoot | undefined {

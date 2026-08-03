@@ -45,12 +45,20 @@ export const withStore = <A, S extends Row>(program: Kyoot<A, S>) =>
     const charged: string[] = [];
     return program
       .pipe(
-        Db.get.handle((key) => db.get(key) ?? 0),
-        Db.set.handle(({ key, value }) => void db.set(key, value)),
-        Db.cas.handle(
-          ({ key, expected, value }) => db.get(key) === expected && (db.set(key, value), true),
+        Db.get.handle((key) => Kyoot.succeed(db.get(key) ?? 0)),
+        Db.set.handle(({ key, value }) =>
+          Kyoot.sync(() => {
+            db.set(key, value);
+          }),
         ),
-        Charge.handle(({ fan }) => void charged.push(fan)),
+        Db.cas.handle(({ key, expected, value }) =>
+          Kyoot.succeed(db.get(key) === expected && (db.set(key, value), true)),
+        ),
+        Charge.handle(({ fan }) =>
+          Kyoot.sync(() => {
+            charged.push(fan);
+          }),
+        ),
       )
       .map((value) => ({ value, charged }));
   });

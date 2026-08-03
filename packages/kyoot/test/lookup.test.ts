@@ -7,19 +7,19 @@ const Ask = effect<string, string>()("ask");
 const Other = effect<string, string>()("other");
 const Poke = effect<void, string>()("poke");
 
-const answer = (name: string) => Ask.handle((q) => `${q}@${name}`);
+const answer = (name: string) => Ask.handle((q) => Kyoot.succeed(`${q}@${name}`));
 
 test("an op from handler code skips every handler between that handler and the op", () => {
   const program = Poke().pipe(
-    Ask.handle((q) => `${q}@masked`),
-    Other.handle((q) => `${q}@masked`),
+    Ask.handle((q) => Kyoot.succeed(`${q}@masked`)),
+    Other.handle((q) => Kyoot.succeed(`${q}@masked`)),
     Poke.handle(() =>
       Kyoot.gen(function* () {
         return `${yield* Ask("a")} ${yield* Other("o")}`;
       }),
     ),
     answer("outer"),
-    Other.handle((q) => `${q}@outer`),
+    Other.handle((q) => Kyoot.succeed(`${q}@outer`)),
   );
   assert.equal(Kyoot.runSync(program), "a@outer o@outer");
 });
@@ -79,7 +79,7 @@ test("a handler aborted by a failure no longer answers after the catch", () => {
       return yield* Fail.fail("boom");
     }).pipe(
       answer("inner"),
-      Fail.catchAll((e: string) => e),
+      Fail.catchAll((e: string) => Kyoot.succeed(e)),
     );
     return [caught, yield* Ask("after")];
   }).pipe(answer("outer"));

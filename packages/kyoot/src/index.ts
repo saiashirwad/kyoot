@@ -1,5 +1,5 @@
 import { now, sleep } from "./clock.ts";
-import { catchDefect, defer, ensuring, gen, isKyoot, lift, perRun, succeed, sync } from "./core.ts";
+import { catchDefect, defer, ensuring, gen, isKyoot, succeed, sync } from "./core.ts";
 import { all, fork, interrupt, join, race, timeout, wait, yieldNow } from "./kernel.ts";
 import type { Fiber as FiberHandle } from "./kernel.ts";
 import type { Kyoot as KyootType } from "./model.ts";
@@ -9,18 +9,7 @@ import type { Row } from "./types.ts";
 
 export { effect } from "./core.ts";
 export { Timeout } from "./kernel.ts";
-export type {
-  Body,
-  BodyRow,
-  BodyValue,
-  CleanupRow,
-  Control,
-  DeclaredEffect,
-  EffectSpec,
-  Handle,
-  Intercept,
-  Resume,
-} from "./core.ts";
+export type { Control, DeclaredEffect, EffectSpec, Handle, Intercept, Resume } from "./core.ts";
 export type { Done, Pending, Step } from "./step.ts";
 export type { Answer, MergeAll, Only, Op, Payload, Row } from "./types.ts";
 export type { RowsOf } from "./model.ts";
@@ -33,11 +22,9 @@ export const Kyoot = {
   sync,
   gen,
   defer,
-  perRun,
   ensuring,
   catchDefect,
   isKyoot,
-  lift,
   runSync,
   step,
 };

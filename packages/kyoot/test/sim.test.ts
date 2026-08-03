@@ -19,7 +19,15 @@ const Note = effect<string, void>()("io/note");
 const withNotes = <A, S extends Row>(program: Kyoot<A, S>) =>
   Kyoot.defer(() => {
     const seen: string[] = [];
-    return program.pipe(Note.handle((s) => void seen.push(s))).map((value) => ({ value, seen }));
+    return program
+      .pipe(
+        Note.handle((s) =>
+          Kyoot.sync(() => {
+            seen.push(s);
+          }),
+        ),
+      )
+      .map((value) => ({ value, seen }));
   });
 
 const worker = (name: string, n: number) =>
@@ -180,7 +188,13 @@ test("sim: main ending interrupts everything it left running", () => {
   const program = Kyoot.gen(function* () {
     yield* Fiber.fork(Clock.sleep(1_000_000).pipe(Kyoot.ensuring(Note("background stopped"))));
     return "main";
-  }).pipe(Note.handle((s) => void seen.push(s)));
+  }).pipe(
+    Note.handle((s) =>
+      Kyoot.sync(() => {
+        seen.push(s);
+      }),
+    ),
+  );
   const r = Sim.run(program, { seed: 0 });
   assert.deepEqual(r.exit, { ok: true, value: "main" });
   assert.deepEqual(seen, ["background stopped"]);
@@ -240,7 +254,7 @@ test("sim: timeout fails after the deadline in virtual time and interrupts the w
 test("sim: ordinary handlers can sleep, fail, and draw seeded randomness", () => {
   const Flaky = effect<void, number, { fail: Op<string, never> }>()("io/flaky");
   const program = Flaky(undefined).pipe(
-    Fail.catchAll((e: string) => e),
+    Fail.catchAll((e: string) => Kyoot.succeed(e)),
     Flaky.handle(() =>
       Kyoot.gen(function* () {
         if ((yield* Random.next) < 0.5) return yield* Fail.fail("connection reset");
@@ -463,13 +477,21 @@ const rareWithStore = Kyoot.defer(() => {
   let cached: { version: number; data: string } | undefined;
   return rareProgram
     .pipe(
-      RareVersion.handle(() => version),
-      RareBump.handle(() => ++version),
-      RareLoad.handle((v) => `config v${v}`),
-      RareCacheGet.handle(() => cached?.data),
-      RareCachePut.handle((entry) => void (cached = entry)),
-      RareCacheClear.handle(() => void (cached = undefined)),
-      RareAudit.handle(() => undefined),
+      RareVersion.handle(() => Kyoot.succeed(version)),
+      RareBump.handle(() => Kyoot.succeed(++version)),
+      RareLoad.handle((v) => Kyoot.succeed(`config v${v}`)),
+      RareCacheGet.handle(() => Kyoot.succeed(cached?.data)),
+      RareCachePut.handle((entry) =>
+        Kyoot.sync(() => {
+          cached = entry;
+        }),
+      ),
+      RareCacheClear.handle(() =>
+        Kyoot.sync(() => {
+          cached = undefined;
+        }),
+      ),
+      RareAudit.handle(() => Kyoot.succeed(undefined)),
     )
     .map((): RareConfig => ({ version, cached }));
 });
@@ -524,9 +546,13 @@ const lost = Kyoot.defer(() => {
   let value = 0;
   return Fiber.all([increment, increment, chatter])
     .pipe(
-      Read.handle(() => value),
-      Write.handle((v) => void (value = v)),
-      Note.handle(() => undefined),
+      Read.handle(() => Kyoot.succeed(value)),
+      Write.handle((v) =>
+        Kyoot.sync(() => {
+          value = v;
+        }),
+      ),
+      Note.handle(() => Kyoot.succeed(undefined)),
     )
     .map(() => value);
 });
@@ -624,11 +650,15 @@ const lookup = (key: string) =>
     return yield* Lookup(key);
   });
 const lookupHandler = Lookup.handle((key) =>
-  key === "missing"
-    ? Fail.fail(new NotFound(key))
-    : key === "slow"
-      ? Clock.sleep(5).flatMap(() => Fail.fail(new NotFound(key)))
-      : Clock.now.map((now) => key.length + now),
+  Kyoot.gen(function* () {
+    if (key === "missing") return yield* Fail.fail(new NotFound(key));
+    if (key === "slow") {
+      yield* Clock.sleep(5);
+      return yield* Fail.fail(new NotFound(key));
+    }
+    const now = yield* Clock.now;
+    return key.length + now;
+  }),
 );
 
 test("sim: a handler can fail with a typed error", () => {
@@ -648,7 +678,9 @@ test("sim: a typed handler failure is catchable and reaches a joined fiber", () 
   const program = Kyoot.gen(function* () {
     const fiber = yield* Fiber.fork(lookup("missing"));
     const exit = yield* Fiber.wait(fiber);
-    const recovered = yield* lookup("missing").pipe(Fail.catchAll((e: NotFound) => e.key.length));
+    const recovered = yield* lookup("missing").pipe(
+      Fail.catchAll((e: NotFound) => Kyoot.succeed(e.key.length)),
+    );
     return [exit, recovered] as const;
   }).pipe(lookupHandler);
   const r = Sim.run(program, { seed: 2 });
@@ -660,7 +692,7 @@ test("sim: a typed handler failure is catchable and reaches a joined fiber", () 
 
 test("sim: a throwing deferred factory is a defect and a broken strategy throws out", () => {
   const broken = Sim.run(
-    Kyoot.defer((): never => {
+    Kyoot.defer((): Kyoot<never, {}> => {
       throw new Error("factory broke");
     }),
     { seed: 1 },

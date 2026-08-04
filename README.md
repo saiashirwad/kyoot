@@ -207,42 +207,140 @@ main  wait for ada
       done: ok ["bob","ada"]
 ```
 
-They both look, and then they both buy. The fix is to ask one question instead of two, such as `take: op<string, boolean>()`. With that, a thousand different schedules all pass.
+In a picture:
 
-Two programs that run at the same time are two fibers. They take turns, and a turn lasts until the next op. Who goes next depends on the seed, so the same seed always gives the same run. The default is to pick at random. `Sim.pct` does [probabilistic concurrency testing](https://doi.org/10.1145/1736020.1736040), which finds rare bugs a lot sooner. When a run fails, the simulator looks for a simpler one with the same problem, that switches between fibers as rarely as it can. That is why the trace above is so short.
+```mermaid
+sequenceDiagram
+    participant ada
+    participant office as box office
+    participant bob
+    ada->>office: how many are left?
+    office-->>ada: 1
+    bob->>office: how many are left?
+    office-->>bob: 1
+    bob->>office: sell me one
+    ada->>office: sell me one
+    Note over office: one ticket, sold twice
+```
 
-Time is simulated as well, so a program that keeps retrying for three hours is done in a moment. If all fibers end up waiting for each other, you are told that it's a deadlock, and who waits for whom.
+The fix is to ask one question, `take: op<string, boolean>()`, instead of two. With that, a thousand different schedules all pass:
+
+```diff
+ const buy = (fan: string) =>
+   Kyoot.gen(function* () {
+-    const left = yield* Tickets.left();
+-    if (left === 0) return "sold out";
+-    yield* Tickets.sell(fan);
+-    return "got a ticket";
++    return (yield* Tickets.take(fan)) ? "got a ticket" : "sold out";
+   });
+```
+
+This is how it finds them:
+
+```text
+for each seed
+  until the program is done
+    if every fiber is asleep           move the clock to the first one that wakes up
+    if they all wait for each other    stop, that is a deadlock
+    pick a fiber                       at random, or with Sim.pct
+    let it run until its next op
+  if the check fails
+    look for a run that fails too, but switches between fibers less often
+    return the simplest one
+```
+
+The same seed always picks the same fibers, so you can repeat a run as often as you like. `Sim.pct` is [probabilistic concurrency testing](https://doi.org/10.1145/1736020.1736040), which finds rare races a lot sooner. And because the clock jumps, a program that keeps retrying for three hours is done in a moment.
 
 ## Fibers
 
-`Fiber.fork` starts a program next to the current one. It can use all the handlers around the fork, and `Fiber.join` waits for it and ends the same way it did, with a value, a failure or an exception. `Fiber.all`, `Fiber.race` and `Fiber.timeout` are built from those.
+`Fiber.fork` starts a program next to the current one. `Fiber.join` waits for it, and ends the same way it did. A fiber never outlives the one that forked it, or a `control` around the fork:
 
-A fiber never outlives the one that forked it, or a `control` that was around the fork. Interrupting it runs its cleanup, and waits until that is done. If a handler ends a program from inside one of its fibers, then all of the program ends, the other fibers included.
+```text
+main
+├── a program with a control around it
+│   ├── ada
+│   │   └── timer      # stops when ada is done
+│   └── bob
+└── carol
+```
 
-There is one rule behind this: forking a program and joining it right away is the same as just running it. That holds for values, failures and exceptions, for handlers that end the program, and for cleanup that goes wrong. The tests check it with thousands of random programs.
+Say that `ada` asks for something, and the `control` decides that the program ends there. Then `ada`, her timer and `bob` all stop and clean up. `carol` is outside of it, so she goes on.
+
+There is one rule behind this:
+
+```text
+fork a program and join it right away   =   just run it
+```
+
+That holds for values, failures and exceptions, for handlers that end the program, and for cleanup that goes wrong. The tests check it with thousands of random programs.
 
 ## How it works
 
-A program is an object with one function in it, its first step. The interpreter in [`machine.ts`](packages/kyoot/src/machine.ts) runs that, gets the next program back, and repeats. It keeps its own stack, with a frame for each generator, handler and cleanup that is in progress. So programs can be nested a hundred thousand levels deep without overflowing the stack of JavaScript.
+The interpreter has a stack of its own. This is what is on it when `buy` wants to sell a ticket:
 
-An op looks down that stack for the nearest handler with its name. The code of the handler runs on top of the program that is waiting, but it only sees the handlers outside of its own. When it resumes, the rest of its code is dropped and the generator continues with the answer. When it doesn't, everything down to the handler is abandoned, and its cleanup runs on the way.
+```text
+buy("ada").pipe(announced, boxOffice(1))
 
-For those who know the field: handlers are deep and one-shot, and they can only resume as the last thing they do. A generator can't be copied, so there is no resuming twice, and no backtracking.
+  the code of announced    running
+  tickets/sell             waiting for an answer
+  buy("ada")               paused at a yield*
+  handler announced        answers tickets/sell                     ← nearest, so it was asked
+  handler boxOffice        answers tickets/left and tickets/sell    ← gets what announced asks
+```
 
-Every way to run a program uses this same interpreter. The simulator has one for each fiber, and also pauses it in front of the ops that do have a handler, because that is where another fiber can get in between. The interpreter itself knows nothing about time or promises, and it can't run two things at once. Those are ops too, and it is up to whoever runs the program to answer them.
+A question goes down the stack to the nearest handler that knows its name. The code of that handler only sees what is below it, which is why `announced` can ask to sell a ticket too. Then there are two ways to go on:
 
-In the types, a row is a union of `Op<Name, Payload, Answer, Failure>`, and a handler takes its own ops out of it. The name of an op is its identity, at runtime and in the types. Declaring `tickets/left` twice gives you the same op, and if the two don't have the same type, then using both in one program is a type error.
+```text
+if the handler resumes
+  drop what is left of its code, and continue buy with the answer
+else
+  drop everything down to the handler, run its cleanup, and go on with what the handler returned
+```
 
-An op that a handler answers takes about a tenth of a microsecond, measured on an M5.
+Because the stack isn't the one of JavaScript, programs can be nested a hundred thousand levels deep. An op that a handler answers takes about a tenth of a microsecond on an M5.
+
+For those who know the field: handlers are deep and one-shot, and they can only resume as the last thing they do. A generator can't be copied, so there is no backtracking. The name of an op is its identity, so declaring `tickets/left` twice gives you the same op, and TypeScript complains if the two don't agree.
+
+Every way to run a program uses this same interpreter. The only difference is who answers what is left when it gets to the bottom:
+
+```text
+runSync         nobody, so there can't be anything left
+Kyoot.step      you
+Journal.step    you, and it is written down
+Sim.run         the simulator, which has one interpreter for each fiber
+```
+
+That's all there is to it. If you want to read the code, this is where things are:
+
+```text
+packages/kyoot/src
+├── program.ts      # what a program is
+├── effect.ts       # ops and handlers
+├── row.ts          # the types that keep track of them
+├── machine.ts      # the interpreter
+├── fail.ts         # failures
+├── fiber.ts        # fork, join, all, race and timeout
+├── step.ts         # one question at a time
+├── journal.ts      # and written down
+└── sim
+    ├── scheduler.ts    # runs fibers on a simulated clock
+    ├── strategy.ts     # picks who goes next
+    └── explore.ts      # finds a run that fails, and a simpler one
+```
 
 ## What it can't do
 
 It's an experiment, so a lot. If you want something to build on, use Effect.
 
-- There is no runtime with a real clock and real I/O. Fibers, `Clock` and `Random` only work in the simulator, and everything else comes in through `Kyoot.step`.
-- An interrupt can cut a `finally` short if the program got there by itself, because a generator doesn't tell anyone that it is in one. Cleanup in `Kyoot.ensuring` always gets to finish.
-- TypeScript gives up on a single program with more than about a thousand different ops.
-- The API changes whenever there is a better idea, and nobody looks back. It isn't on npm.
+|                                               | Why                                        | What to do                             |
+| --------------------------------------------- | ------------------------------------------ | -------------------------------------- |
+| Run by itself, with a real clock and real I/O | There is no runtime for that               | Answer the questions with `Kyoot.step` |
+| Protect a `finally` from an interrupt         | A generator doesn't tell when it is in one | Use `Kyoot.ensuring`                   |
+| Have more than about 1,000 ops in one program | TypeScript gives up                        | Handle some of them earlier            |
+| Stay the same                                 | There is always a better idea              | Don't get attached                     |
+
+It isn't on npm either.
 
 ## Play with it
 
@@ -253,7 +351,14 @@ pnpm install
 node packages/kyoot/examples/tickets.ts
 ```
 
-That is the race for the last ticket again, with a payment in it, and with a fix. There is also [an order that survives between requests](packages/kyoot/examples/journal.ts), [a checkout that runs on events](packages/kyoot/examples/step.ts), and [a cache in front of a store](packages/kyoot/examples/layers.ts).
+There are four [examples](packages/kyoot/examples):
+
+```text
+tickets.ts    # this race again, with a payment in it, and with a fix
+journal.ts    # an order that survives between requests
+step.ts       # a checkout that runs on events
+layers.ts     # a cache in front of a store
+```
 
 If you change something, `pnpm check` tells you whether it still works.
 

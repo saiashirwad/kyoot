@@ -2,7 +2,7 @@ import { Clock } from "./clock.ts";
 import { effect, op, type OpsOf } from "./effect.ts";
 import * as Fail from "./fail.ts";
 import type { Exit, Interrupted } from "./fail.ts";
-import { gen, type AnyKyoot, type Kyoot, type RowOf, type ValueOf } from "./program.ts";
+import { gen, halt, type AnyKyoot, type Kyoot, type RowOf, type ValueOf } from "./program.ts";
 import type { FailRow, FailureOf, Row, WithoutFail } from "./row.ts";
 
 /** A program that runs next to the one that forked it, and ends with an A or fails with an E. */
@@ -34,7 +34,8 @@ type Stops = OpsOf<typeof FiberOps.stop>;
 
 /**
  * Starts a fiber. The handlers around the fork answer its ops, and whoever joins it gets its
- * failure. If it is still running when the fiber that forked it ends, it is interrupted.
+ * failure. It is interrupted if it is still running when the fiber that forked it ends, or when a
+ * program with a `control` that it was forked in does.
  */
 const fork = <A, S extends Row>(
   program: Kyoot<A, S>,
@@ -48,9 +49,7 @@ const wait = <A, E>(fiber: Fiber<A, E>): Kyoot<FiberExit<A, E>, Waits> =>
 
 /** Ends like a fiber did. An interrupted one has no value to give, so then this stops as well. */
 const endLike = <A, E>(exit: FiberExit<A, E>): Kyoot<A, Stops | FailRow<E>> =>
-  !exit.ok && exit.cause._tag === "Interrupted"
-    ? (FiberOps.stop() as never)
-    : Fail.fromExit(exit as Exit<A, E>);
+  !exit.ok && exit.cause._tag === "Interrupted" ? halt : Fail.fromExit(exit as Exit<A, E>);
 
 /** Waits for a fiber, and ends the way it did. */
 const join = <A, E>(fiber: Fiber<A, E>): Kyoot<A, Waits | Stops | FailRow<E>> =>

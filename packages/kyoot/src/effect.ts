@@ -1,4 +1,6 @@
 import {
+  enclose,
+  end,
   install,
   isRunnable,
   resumeAt,
@@ -50,7 +52,10 @@ export interface EffectOp<Key extends string, P, A, E = never> {
     answer: (payload: P) => R,
   ): Handler<Op<Key, P, A, E>, WithoutFail<BodyRow<R>>>;
 
-  /** Decides whether the program goes on. If `resume` isn't used, what `f` returns is its result. */
+  /**
+   * Decides whether the program goes on. If `resume` isn't used, what `f` returns is its result. That
+   * includes the fibers that were forked in the program: they can end it, and they end with it.
+   */
   control<R>(
     f: (payload: P, resume: Resume<A, E>) => R,
   ): Handler<Op<Key, P, A, E>, BodyRow<R>, BodyValue<R>>;
@@ -110,11 +115,14 @@ const declare = (key: string) =>
     key,
     handle: (answer: (payload: any) => unknown) => install({ [key]: answering(answer) }),
     control: (f: (payload: any, resume: unknown) => unknown) =>
-      install({
+      enclose({
         [key]: (payload, op) => {
           const resume = (value: unknown) => resumeAt(op, succeed(value));
           resume.with = (program: AnyKyoot) => resumeAt(op, program);
-          return toKyoot(f(payload, resume));
+          const body = toKyoot(f(payload, resume));
+          if (op.answers.origin === undefined) return body;
+          // This runs in a fiber. If it fails, then that isn't the fiber failing, but what it ends.
+          return body.pipe(install({ [FAIL]: (error) => end(op.answers, perform(FAIL, error)) }));
         },
       }),
   });

@@ -1,5 +1,13 @@
-import { Program, Raise, raise, succeed, type AnyKyoot, type Handlers } from "./program.ts";
-import { FAIL } from "./row.ts";
+import {
+  perform,
+  Program,
+  Raise,
+  raise,
+  succeed,
+  type AnyKyoot,
+  type Handlers,
+} from "./program.ts";
+import { FAIL, type Op } from "./row.ts";
 
 /** Where a machine stopped. */
 export type Turn<A = unknown> =
@@ -9,6 +17,31 @@ export type Turn<A = unknown> =
   | { readonly outcome: "suspended"; readonly key: string; readonly payload: unknown }
   /** In front of an op that a handler is about to answer. Only with `preempt`. */
   | { readonly outcome: "preempted"; readonly key: string; readonly payload: unknown };
+
+/** What the machine of a fiber asks its driver by itself. */
+export type MachineOps =
+  /** A handler around the fork ended the program in that scope, and `then` comes in its place. */
+  | Op<"fiber/leave", { readonly scope: Scope; readonly then: unknown }, never>
+  /** Stops the fibers that were forked in this scope, and waits until they have ended. */
+  | Op<"fiber/close", Scope, void>;
+
+/** A way out: everything above `index` on the stack is abandoned, and then comes `then`. */
+export interface Exit {
+  readonly index: number;
+  readonly then: unknown;
+  /** Set if it leads out of the fiber: the scope around the fork that it ends. */
+  readonly scope?: Scope | undefined;
+  /** Set for a cancel. Otherwise the cleanup on the way can still choose another exit. */
+  readonly final?: boolean;
+}
+
+export const CANCEL: Exit = { index: 0, then: succeed(undefined), final: true };
+
+/** Where in a program a fiber was forked: in these scopes, innermost first, and in this cleanup. */
+export interface Place {
+  readonly scopes: ReadonlyArray<Scope>;
+  readonly cleanup: CleaningUp | undefined;
+}
 
 /** What happens when the program running above this on the stack is over. */
 export interface Frame {
@@ -22,18 +55,26 @@ export interface Frame {
   leave?(m: Machine): void;
 }
 
-/** A handler in reach of the code that is running, and through `outer`, the ones outside it. */
-class Scope implements Frame {
+/** Handlers in reach of the code that is running, and through `outer`, the ones outside them. */
+export class Scope implements Frame {
   readonly handlers: Handlers;
-  readonly inherited: boolean;
+  /** For handlers around the fork of this fiber: their scope in the fiber that forked it. */
+  readonly origin: Scope | undefined;
   readonly index: number;
   readonly outer: Scope | undefined;
+  /** Whether a fiber was forked in here. */
+  forked = false;
 
-  constructor(handlers: Handlers, inherited: boolean, m: Machine) {
+  constructor(handlers: Handlers, origin: Scope | undefined, m: Machine) {
     this.handlers = handlers;
-    this.inherited = inherited;
+    this.origin = origin;
     this.index = m.stack.length;
     this.outer = m.scope;
+  }
+
+  /** The way out of the program in here, which ends it with `then`. */
+  exit(then: unknown): Exit {
+    return { index: this.index, then, scope: this.origin };
   }
 
   leave(m: Machine): void {
@@ -43,13 +84,11 @@ class Scope implements Frame {
 
 /** A program waiting for the answer to an op. The handler working on that runs above this. */
 export class Waiting implements Frame {
-  readonly key: string;
   readonly answers: Scope;
   readonly index: number;
   readonly scope: Scope | undefined;
 
-  constructor(key: string, answers: Scope, m: Machine) {
-    this.key = key;
+  constructor(answers: Scope, m: Machine) {
     this.answers = answers;
     this.index = m.stack.length;
     this.scope = m.scope;
@@ -61,33 +100,36 @@ export class Waiting implements Frame {
 
   // The handler ended without resuming, so its result replaces the program it handles.
   value(value: unknown, m: Machine): unknown {
-    if (this.answers.inherited) {
-      throw new Error(`'${this.key}' is handled outside this fiber, so that can't end it`);
-    }
-    return m.unwind(this.answers.index, succeed(value));
+    return m.unwind(this.answers.exit(succeed(value)));
   }
 
   error(error: unknown, m: Machine): unknown {
-    return m.unwind(this.answers.index, raise(error));
+    return m.unwind(this.answers.exit(raise(error)));
   }
 }
 
-/** Cleanup is running above this. See `Machine.cleanUp`. */
-class CleaningUp implements Frame {
+/** Cleanup is running above this, and then the program takes the exit. */
+export class CleaningUp implements Frame {
+  exit: Exit;
   readonly index: number;
-  readonly then: unknown;
+  readonly outer: CleaningUp | undefined;
 
-  constructor(index: number, then: unknown) {
-    this.index = index;
-    this.then = then;
+  constructor(exit: Exit, m: Machine) {
+    this.exit = exit;
+    this.index = m.stack.length;
+    this.outer = m.cleanup;
+  }
+
+  leave(m: Machine): void {
+    m.cleanup = this.outer;
   }
 
   value(_: unknown, m: Machine): unknown {
-    return m.unwind(this.index, this.then);
+    return m.unwind(this.exit);
   }
 
   error(error: unknown, m: Machine): unknown {
-    return m.unwind(this.index, raise(error));
+    return m.unwind({ ...this.exit, then: raise(error) });
   }
 }
 
@@ -95,11 +137,11 @@ class CleaningUp implements Frame {
 export class Machine<A = unknown> implements Disposable {
   readonly stack: Frame[] = [];
   scope: Scope | undefined;
+  cleanup: CleaningUp | undefined;
   private current: Program;
   private turn: Turn<A> | undefined;
   private readonly preempt: boolean;
   private pastOp = false;
-  private cancelled = false;
 
   constructor(program: AnyKyoot, options: { readonly preempt?: boolean } = {}) {
     this.current = program as unknown as Program;
@@ -122,14 +164,29 @@ export class Machine<A = unknown> implements Disposable {
 
   /** Abandons the program and runs its cleanup. Cleanup that was already running is cut short. */
   cancel(): Turn<A> {
-    this.cancelled = true;
-    return this.resume(new Program((m) => m.unwind(0, succeed(undefined))));
+    return this.resume(new Program((m) => m.unwind(CANCEL)));
   }
 
-  /** Has the machine cancel itself once the cleanup it is in is done. False if it isn't in any. */
-  cancelAfterCleanup(): boolean {
-    this.cancelled = this.isCleaningUp();
-    return this.cancelled;
+  /**
+   * Has the program take an exit that another fiber chose, which was forked at `place`. If it is in
+   * the middle of cleanup, then it finishes that first, unless the other fiber is a part of that.
+   * Returns whether it can leave right away, which it does when it is resumed.
+   */
+  sendTo(exit: Exit, place?: Place): boolean {
+    let busy: CleaningUp | undefined;
+    for (let c = this.cleanup; c && c !== place?.cleanup && c.index >= exit.index; c = c.outer) {
+      busy = c;
+    }
+    if (busy === undefined) {
+      this.startCleanup(exit);
+      return true;
+    }
+    if (exit.index < busy.exit.index) {
+      // An error that it is on its way out with is not lost.
+      const { then } = busy.exit;
+      busy.exit = then instanceof Raise ? { ...exit, then } : exit;
+    }
+    return false;
   }
 
   /** Cancels, and doesn't answer what the cleanup asks for. */
@@ -139,13 +196,19 @@ export class Machine<A = unknown> implements Disposable {
     if (turn.outcome === "threw") throw turn.error;
   }
 
-  /** The handlers a fiber forked here inherits, innermost first. Failures stay with their own fiber. */
-  inherited(): ReadonlyArray<Handlers> {
-    const handlers: Handlers[] = [];
+  /** Where a fiber is, if it is forked now. The handlers of failures aren't for a fiber. */
+  fork(): Place {
+    const scopes: Scope[] = [];
     for (let scope = this.scope; scope !== undefined; scope = scope.outer) {
-      if (!(FAIL in scope.handlers)) handlers.push(scope.handlers);
+      scope.forked = true;
+      if (!(FAIL in scope.handlers)) scopes.push(scope);
     }
-    return handlers;
+    return { scopes, cleanup: this.cleanup };
+  }
+
+  /** Whether the program is still in this scope, or still waiting at this op. */
+  has(frame: Scope | Waiting): boolean {
+    return this.stack[frame.index] === frame;
   }
 
   // For programs. Each returns the program to go on with.
@@ -164,9 +227,10 @@ export class Machine<A = unknown> implements Disposable {
     return this.stop({ outcome: "threw", error });
   }
 
-  enter(handlers: Handlers, inherited: boolean): void {
-    this.scope = new Scope(handlers, inherited, this);
+  enter(handlers: Handlers, origin?: Scope): Scope {
+    this.scope = new Scope(handlers, origin, this);
     this.stack.push(this.scope);
+    return this.scope;
   }
 
   perform(key: string, payload: unknown): unknown {
@@ -176,46 +240,52 @@ export class Machine<A = unknown> implements Disposable {
     if (this.preempt && !this.pastOp && key !== FAIL) {
       return this.stop({ outcome: "preempted", key, payload });
     }
-    const op = new Waiting(key, scope, this);
+    const op = new Waiting(scope, this);
     this.stack.push(op);
     this.scope = scope.outer;
     return scope.handlers[key]!(payload, op);
   }
 
   answer(op: Waiting, program: unknown): unknown {
-    if (this.stack[op.index] !== op) {
-      throw new Error("resume used outside the operation it answers");
-    }
+    if (!this.has(op)) throw new Error("resume used outside the operation it answers");
     // What the handler itself still had to do is abandoned first, and then this comes round again.
-    if (this.stack.length > op.index + 1) return this.unwind(op.index + 1, this.current);
+    if (this.stack.length > op.index + 1) {
+      return this.unwind({ index: op.index + 1, then: this.current });
+    }
     this.pop();
     return program;
   }
 
-  /** Runs `cleanup`. After that, unwinding goes on down to `index`, and then comes `then`. */
-  cleanUp(
-    cleanup: (m: Machine) => unknown,
-    then: unknown,
-    index: number = this.stack.length,
-  ): unknown {
-    this.stack.push(new CleaningUp(index, then));
+  /** Runs `cleanup`, and then takes the exit. */
+  cleanUp(cleanup: (m: Machine) => unknown, exit: Exit): unknown {
+    this.startCleanup(exit);
     return cleanup(this);
   }
 
-  /** Abandons everything above `index`, running the cleanup that takes, then goes on with `then`. */
-  unwind(index: number, then: unknown): unknown {
-    while (this.stack.length > index) {
-      const { cancel } = this.pop()!;
-      if (cancel !== undefined) return this.cleanUp(cancel, then, index);
+  /** Takes an exit, by way of the cleanup of everything that it abandons. */
+  unwind(exit: Exit): unknown {
+    while (this.stack.length > exit.index) {
+      const frame = this.pop()!;
+      if (frame.cancel !== undefined) return this.cleanUp(frame.cancel, exit);
+      // The cleanup of a cancel can't change where it leads, but it can throw.
+      if (frame instanceof CleaningUp && frame.exit.final) {
+        exit = exit.then instanceof Raise ? { ...frame.exit, then: exit.then } : frame.exit;
+      }
     }
-    if (!this.cancelled || this.isCleaningUp()) return then;
-    // Wherever this was heading, a cancelled program doesn't go on from there.
-    const end = then instanceof Raise ? then : succeed(undefined);
-    return index === 0 ? end : this.unwind(0, end);
+    const { scope, then } = exit;
+    return scope === undefined ? then : perform("fiber/leave", { scope, then });
   }
 
-  private isCleaningUp(): boolean {
-    return this.stack.some((frame) => frame instanceof CleaningUp);
+  /** Stops the fiber. If it is on its way out, then only the cleanup stops, and it goes on with that. */
+  halt(): unknown {
+    let leaving = this.cleanup;
+    while (leaving?.exit.index === Infinity) leaving = leaving.outer;
+    return leaving === undefined ? perform("fiber/stop", undefined) : this.unwind(leaving.exit);
+  }
+
+  private startCleanup(exit: Exit): void {
+    this.cleanup = new CleaningUp(exit, this);
+    this.stack.push(this.cleanup);
   }
 
   private pop(): Frame | undefined {

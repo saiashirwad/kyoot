@@ -52,7 +52,9 @@ program.pipe(
 
 An op performed inside its own handler goes to the next handler out. That is how the cache above falls back on the database, and how handlers stack ([`layers.ts`](packages/kyoot/examples/layers.ts)).
 
-`control` also decides whether the program goes on: it gets `(payload, resume)`, and whatever it returns without resuming becomes the program's result. It has to resume an op of a fiber that was forked inside it, because it can't end one of those.
+`control` also decides whether the program goes on: it gets `(payload, resume)`, and whatever it returns without resuming becomes the program's result.
+
+Handlers reach into the fibers that are forked inside them. A fiber can end the program like any other part of it can, and then all of it ends, the other fibers included. Forking a program and joining it right away is the same as just running it. A fiber also can't outlive a `control` that it was forked in.
 
 An op's name, such as `db/get`, is its identity. It is what shows up in traces, journals and errors. Declaring the same name with a different type is a type error.
 

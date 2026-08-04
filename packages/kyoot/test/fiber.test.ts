@@ -8,6 +8,7 @@ import {
   Kyoot,
   op,
   Timeout,
+  type OpsOf,
   type Row,
   type RowOf,
 } from "../src/index.ts";
@@ -78,16 +79,141 @@ test("a failure of a handler reaches whoever joins the fiber", () => {
   assert.deepEqual(run(recovered).exit, { ok: true, value: -1 });
 });
 
-test("control outside a fork can answer the fiber, but not end it", () => {
-  const Ask = effect("ask", { name: op<void, string>() });
-  const program = Fiber.fork(Ask.name()).flatMap(Fiber.join);
-  const answers = Ask.name.control((_, resume) => resume("ada"));
-  assert.deepEqual(run(program.pipe(answers)).exit, { ok: true, value: "ada" });
-  const ends = Ask.name.control(() => 5);
-  assert.match(
-    Sim.showExit(run(program.pipe(ends)).exit),
-    /^defect 'ask\/name' is handled outside this fiber/,
+// Handlers that end the program they are around. That includes the fibers that were forked in it.
+
+const Ask = effect("ask", { name: op<void, string>() });
+const boom = new Error("boom");
+const stopped = Ask.name.control(() => "stopped");
+const throwing = Ask.name.handle((): never => {
+  throw boom;
+});
+
+/** Work that takes 5ms to clean up. */
+const guarded = <A, S extends Row>(name: string, k: Kyoot<A, S>) =>
+  k.pipe(Kyoot.ensuring(() => Clock.sleep(5).flatMap(() => write(`${name} cleaned up`))));
+
+test("a handler around a fork ends the program as if the fork wasn't there", () => {
+  type Program = Kyoot<string, any>;
+  const ways: Record<string, (k: Program) => Kyoot<unknown, any>> = {
+    "with a value": stopped,
+    "with a failure": Ask.name.control(() => Fail.fail(new Boom())),
+    "by throwing": throwing,
+  };
+  const join = (k: Program): Program => Fiber.fork(k).flatMap(Fiber.join);
+  const forks: Record<string, (k: Program) => Program> = {
+    joined: join,
+    "joined, two deep": (k) => join(join(k)),
+    "not joined": (k) => Fiber.fork(k).flatMap(() => Clock.sleep(1_000).map(() => "never")),
+    "one of several": (k) => Fiber.all([Clock.sleep(1_000), k]).map(() => "never"),
+  };
+  for (const [way, handler] of Object.entries(ways)) {
+    const { exit } = run(handler(Ask.name()) as Kyoot<unknown>);
+    for (const [fork, forked] of Object.entries(forks)) {
+      const result = run(handler(forked(Ask.name())) as Kyoot<unknown>);
+      assert.deepEqual([result.exit, result.now], [exit, 0], `${way}, ${fork}`);
+    }
+  }
+});
+
+test("then everything in it is cleaned up, from where it ended outwards", () => {
+  const { value, log, now } = logged(
+    Kyoot.gen(function* () {
+      yield* Fiber.fork(guarded("bystander", Clock.sleep(1_000)));
+      const inner = Fiber.fork(guarded("grandchild", Ask.name())).flatMap(Fiber.join);
+      return yield* Fiber.join(yield* Fiber.fork(guarded("child", inner)));
+    }).pipe((k) => guarded("main", k), stopped),
   );
+  assert.equal(value, "stopped");
+  const order = ["grandchild", "child", "main", "bystander"];
+  assert.deepEqual([log, now], [order.map((name) => `${name} cleaned up`), 20]);
+});
+
+test("a fiber can't outlive a control that it was forked in, but it can outlive a handle", () => {
+  const forkedIn = (handler: (k: Kyoot<Fiber<string>, any>) => Kyoot<Fiber<string>, any>) =>
+    logged(
+      Kyoot.gen(function* () {
+        const child = guarded(
+          "child",
+          Clock.sleep(10).flatMap(() => Ask.name()),
+        );
+        const started = Fiber.fork(child).flatMap((f) => Clock.sleep(1).map(() => f));
+        const f = yield* handler(started);
+        yield* write("went on");
+        return yield* Fiber.wait(f);
+      }) as Kyoot<unknown, OpsOf<typeof write>>,
+    );
+  const controlled = forkedIn(Ask.name.control((_, resume) => resume("ada")));
+  assert.deepEqual(
+    [controlled.value, controlled.log],
+    [interrupted, ["child cleaned up", "went on"]],
+  );
+  const handled = forkedIn(Ask.name.handle(() => "ada"));
+  assert.deepEqual(handled.value, { ok: true, value: "ada" });
+  assert.deepEqual(handled.log, ["went on", "child cleaned up"]);
+  // There is no program left for this to end, so the error is the fiber's own.
+  assert.deepEqual(forkedIn(throwing).value, {
+    ok: false,
+    cause: { _tag: "Defect", defect: boom },
+  });
+});
+
+test("ending a program waits for the cleanup that is running in it", () => {
+  /** A fiber ends the program after 2ms, when that is cleaning up already. */
+  const endedLate = <A, S extends Row>(main: Kyoot<A, S>) =>
+    logged(
+      Fiber.fork(Clock.sleep(2).flatMap(() => Ask.name()))
+        .flatMap(() => guarded("main", main))
+        .flatMap(() => write("never"))
+        .pipe(stopped, Fail.run),
+    );
+  const ends = {
+    "a value": [Kyoot.succeed(1), { ok: true, value: "stopped" }],
+    // That was going further already.
+    "a failure": [Fail.fail("no"), { ok: false, cause: { _tag: "Fail", error: "no" } }],
+    "an error": [
+      Kyoot.defer((): never => {
+        throw boom;
+      }),
+      { ok: false, cause: { _tag: "Defect", defect: boom } },
+    ],
+  } as const;
+  for (const [name, [main, exit]] of Object.entries(ends)) {
+    const { value, log, now } = endedLate(main as Kyoot<unknown>);
+    assert.deepEqual([value, log, now], [exit, ["main cleaned up"], 5], name);
+  }
+});
+
+test("joining a fiber that ended the program doesn't get in the way of that", () => {
+  const { value, log } = logged(
+    Kyoot.gen(function* () {
+      const f = yield* Fiber.fork(Ask.name());
+      try {
+        yield* Clock.sleep(1_000);
+      } finally {
+        yield* Fiber.join(f);
+        yield* write("never");
+      }
+    }).pipe(stopped),
+  );
+  assert.deepEqual([value, log], ["stopped", []]);
+});
+
+test("a fiber that was interrupted doesn't end anything but itself", () => {
+  const { value } = logged(
+    Kyoot.gen(function* () {
+      const f = yield* Fiber.fork(Clock.sleep(1_000).pipe(Kyoot.ensuring(() => Ask.name())));
+      yield* Clock.sleep(1);
+      yield* Fiber.interrupt(f);
+      return yield* Fiber.wait(f);
+    }).pipe(stopped),
+  );
+  assert.deepEqual(value, interrupted);
+});
+
+test("it is the nearest handler that ends its program, also if there are two of the same", () => {
+  const between = Kyoot.catchDefect((error) => `caught ${(error as Error).message}`);
+  const program = Fiber.fork(Ask.name()).flatMap(Fiber.join).pipe(throwing, between, throwing);
+  assert.deepEqual(run(program).exit, { ok: true, value: "caught boom" });
 });
 
 // How fibers end.
@@ -301,6 +427,38 @@ test("in cleanup, joining an interrupted fiber stops there, and waiting for it g
     ).log;
   assert.deepEqual(cleanup(Fiber.join), ["cleaning up"]);
   assert.deepEqual(cleanup(Fiber.wait), ["cleaning up", "cleaned up"]);
+});
+
+test("a fiber whose cleanup joins an interrupted one is interrupted, and not just done", () => {
+  const { value } = logged(
+    Kyoot.gen(function* () {
+      const gone = yield* Fiber.fork(Clock.sleep(1_000));
+      yield* Fiber.interrupt(gone);
+      const done = Kyoot.succeed("done").pipe(Kyoot.ensuring(() => Fiber.join(gone)));
+      return yield* Fiber.wait(yield* Fiber.fork(done));
+    }),
+  );
+  assert.deepEqual(value, interrupted);
+});
+
+test("an interrupt waits for all of the cleanup that is running, and for nothing else", () => {
+  const cleanup = guarded("first", Clock.sleep(5)).flatMap(() => guarded("second", Clock.sleep(5)));
+  const interruptedAt = (ms: number) =>
+    logged(
+      Kyoot.gen(function* () {
+        const body = Kyoot.succeed(1).pipe(Kyoot.ensuring(() => cleanup));
+        const f = yield* Fiber.fork(body.flatMap(() => Clock.sleep(1_000)));
+        yield* Clock.sleep(ms);
+        yield* Fiber.interrupt(f);
+        return [yield* Fiber.wait(f), yield* Clock.now()];
+      }),
+    );
+  const log = ["first cleaned up", "second cleaned up"];
+  // This is in the cleanup of a part of the cleanup.
+  const during = interruptedAt(7);
+  assert.deepEqual([during.value, during.log], [[interrupted, 20], log]);
+  const after = interruptedAt(25);
+  assert.deepEqual([after.value, after.log], [[interrupted, 25], log]);
 });
 
 test("cleanup that is already running finishes before an interrupt", () => {

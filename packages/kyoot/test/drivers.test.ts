@@ -1,7 +1,8 @@
-// A program can't tell which driver runs it. So here are random programs, each run by all of them.
+// A program can't tell which driver runs it, or which parts of it have a fiber of their own. So here
+// are random programs, each run in all of these ways.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { Clock, effect, Fail, Kyoot, op, type OpsOf, type Step } from "../src/index.ts";
+import { Clock, effect, Fail, Fiber, Kyoot, op, type OpsOf, type Step } from "../src/index.ts";
 import * as Journal from "../src/journal.ts";
 import * as Sim from "../src/sim/index.ts";
 import { prng } from "../src/sim/strategy.ts";
@@ -16,30 +17,43 @@ const reply = (question: number) =>
 
 type AnyProgram = Kyoot<any, any>;
 
+interface Options {
+  /** Done to every part of the program. */
+  readonly around?: (part: AnyProgram) => AnyProgram;
+  readonly cleanupThrows?: boolean;
+}
+
 /** A random program that notes what it does in `log`. */
-const randomProgram = (random: () => number, log: string[]): AnyProgram => {
+const randomProgram = (
+  random: () => number,
+  log: string[],
+  { around = (part) => part, cleanupThrows = true }: Options,
+): AnyProgram => {
   let id = 0;
   const note = (what: string) => void log.push(what);
-  const pick = <T>(items: ReadonlyArray<T>): T => items[Math.floor(random() * items.length)]!;
+  const pick = (options: ReadonlyArray<() => AnyProgram>) =>
+    around(options[Math.floor(random() * options.length)]!());
 
-  const build = (depth: number): AnyProgram => {
+  const build = (depth: number, inCleanup = false): AnyProgram => {
     const n = ++id;
+    const throws = () => {
+      if (cleanupThrows || !inCleanup) throw `threw ${n}`;
+    };
     if (depth === 0) {
-      return pick<() => AnyProgram>([
+      return pick([
         () => Kyoot.defer(() => (note(`did ${n}`), n)),
         () => Fail.fail(`failed ${n}`),
-        () =>
-          Kyoot.defer(() => {
-            throw `threw ${n}`;
-          }),
+        () => Kyoot.defer(throws),
         () => Host.ask(n).map((answer) => (note(`${n} got ${answer}`), answer)),
         () => Host.stop(n),
-      ])();
+      ]);
     }
-    const [a, b] = [build(depth - 1), build(depth - 1)];
-    return pick<() => AnyProgram>([
+    const a = build(depth - 1, inCleanup);
+    const b = build(depth - 1, inCleanup);
+    const cleanup = build(depth - 1, true);
+    return pick([
       () => a.flatMap(() => b),
-      () => a.pipe(Kyoot.ensuring(() => (note(`ensuring ${n}`), b))),
+      () => a.pipe(Kyoot.ensuring(() => (note(`ensuring ${n}`), cleanup))),
       () => a.pipe(Kyoot.catchDefect((defect) => (note(`${defect} caught`), b))),
       () => a.pipe(Fail.catchAll((error) => (note(`${error} caught`), b))),
       () => Fail.run(a).flatMap((exit) => (note(`${n} ok: ${exit.ok}`), b)),
@@ -50,6 +64,7 @@ const randomProgram = (random: () => number, log: string[]): AnyProgram => {
         ),
       () =>
         a.pipe(Host.ask.handle((question) => (note(`passing ${question}`), Host.ask(question)))),
+      () => a.pipe(Host.ask.handle((question) => (throws(), question))),
       () => a.pipe(Host.stop.control((reason) => (note(`stopped by ${reason}`), b))),
       () =>
         Kyoot.gen(function* () {
@@ -59,10 +74,10 @@ const randomProgram = (random: () => number, log: string[]): AnyProgram => {
             note(`${error} caught in ${n}`);
           } finally {
             note(`finally ${n}`);
-            yield* b;
+            yield* cleanup;
           }
         }),
-    ])();
+    ]);
   };
   return build(1 + Math.floor(random() * 4));
 };
@@ -70,10 +85,10 @@ const randomProgram = (random: () => number, log: string[]): AnyProgram => {
 type Asks = OpsOf<typeof Host.ask>;
 
 /** The same program every time it is run. It ends with its exit and its log. */
-const programOf = (seed: number): Kyoot<unknown, Asks> =>
+const programOf = (seed: number, options: Options = {}): Kyoot<unknown, Asks> =>
   Kyoot.defer(() => {
     const log: string[] = [];
-    return randomProgram(prng(seed), log)
+    return randomProgram(prng(seed), log, options)
       .pipe(
         Host.stop.control((reason) => `stopped by ${reason}`),
         Fail.run,
@@ -118,4 +133,26 @@ test("a random program does the same under every driver", () => {
     assert.deepEqual(restarted, expected, `restarted after every answer, seed ${seed}`);
   }
   assert.ok(seen.size > 500, `only ${seen.size} different outcomes`);
+});
+
+test("a random program does the same if parts of it run in fibers that it joins right away", () => {
+  let forks = 0;
+  const seen = new Set<string>();
+  for (let seed = 0; seed < 4_000; seed++) {
+    const random = prng(~seed);
+    const around = (part: AnyProgram): AnyProgram => {
+      if (random() < 0.7) return part;
+      forks++;
+      return Fiber.fork(part).flatMap(Fiber.join);
+    };
+    // An error in the cleanup after a failure comes out where the failure is caught, and a fiber
+    // catches its own. So then it is the join that throws, which something can catch before that.
+    const cleanupThrows = false;
+    const expected = Kyoot.runSync(answered(programOf(seed, { cleanupThrows })));
+    seen.add(JSON.stringify(expected));
+    const inFibers = answered(programOf(seed, { cleanupThrows, around }));
+    const { exit } = Sim.run(inFibers as Kyoot<unknown>, { seed });
+    assert.deepEqual(exit, { ok: true, value: expected }, `seed ${seed}`);
+  }
+  assert.ok(forks > 4_000 && seen.size > 1_000, `${forks} forks, ${seen.size} different outcomes`);
 });

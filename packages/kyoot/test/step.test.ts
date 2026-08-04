@@ -82,6 +82,28 @@ test("cleanup may ask for things: cancel waits for the answer, and dispose doesn
   assert.deepEqual(log, ["inner", "outer"]);
 });
 
+test("cleanup that is cut short stays that way, and an error in it isn't lost", () => {
+  const log: string[] = [];
+  const recovers = Ask.tidy("desk").pipe(
+    Kyoot.ensuring(() => Fail.fail("no")),
+    Fail.catchAll(() => log.push("carried on")),
+  );
+  pending(Kyoot.step(Ask.tidy("work").pipe(Kyoot.ensuring(() => recovers))))[Symbol.dispose]();
+  assert.deepEqual(log, []);
+
+  const boom = new Error("boom");
+  const program = Ask.tidy("work").pipe(
+    Kyoot.ensuring((): never => {
+      throw boom;
+    }),
+    Kyoot.ensuring(() => Ask.tidy("desk")),
+  );
+  assert.throws(
+    () => pending(Kyoot.step(program))[Symbol.dispose](),
+    (e) => e === boom,
+  );
+});
+
 test("a cancelled program is over, even if its cleanup ends up in one of its own handlers", () => {
   const work = Ask.tidy("work");
   const programs = [

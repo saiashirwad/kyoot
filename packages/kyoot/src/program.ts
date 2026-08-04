@@ -1,4 +1,4 @@
-import type { Frame, Machine, Waiting } from "./machine.ts";
+import type { Frame, Machine, Scope, Waiting } from "./machine.ts";
 import type { AnyEffect, FailOp, Row } from "./row.ts";
 
 /** A program that performs the effects in S and ends with an A. Nothing happens until it is run. */
@@ -120,8 +120,11 @@ export const succeed = <A>(value: A): Kyoot<A> => program((m) => m.finish(value)
 
 /** Throws. The machine can tell this from other programs, because an error outlives a cancel. */
 export class Raise extends Program {
+  readonly error: unknown;
+
   constructor(error: unknown) {
     super((m) => m.fail(error));
+    this.error = error;
   }
 }
 
@@ -134,15 +137,38 @@ export const perform = (key: string, payload: unknown): AnyKyoot =>
 export type Handlers = Readonly<Record<string, (payload: any, op: Waiting) => unknown>>;
 
 export const install =
-  (handlers: Handlers, inherited = false) =>
+  (handlers: Handlers, origin?: Scope) =>
   (k: AnyKyoot): AnyKyoot =>
     program((m) => {
-      m.enter(handlers, inherited);
+      m.enter(handlers, origin);
+      return k;
+    });
+
+/** Runs `cleanup` when the program above this ends, whichever way it ends. */
+const cleaning = (cleanup: () => AnyKyoot): Frame => ({
+  value: (value, m) => m.cleanUp(cleanup, { index: Infinity, then: succeed(value) }),
+  error: (error, m) => m.cleanUp(cleanup, { index: Infinity, then: raise(error) }),
+  cancel: cleanup,
+});
+
+/** Installs handlers that can end the program in there. That takes along the fibers it forked. */
+export const enclose =
+  (handlers: Handlers) =>
+  (k: AnyKyoot): AnyKyoot =>
+    program((m) => {
+      const close = () => (scope.forked ? perform("fiber/close", scope) : succeed(undefined));
+      m.stack.push(cleaning(close));
+      const scope = m.enter(handlers);
       return k;
     });
 
 /** Continues the program that is waiting at `op`, with `k` in the op's place. */
 export const resumeAt = (op: Waiting, k: unknown): AnyKyoot => program((m) => m.answer(op, k));
+
+/** Ends the program in a scope, with `k` in its place. */
+export const end = (scope: Scope, k: unknown): AnyKyoot => program((m) => m.unwind(scope.exit(k)));
+
+export const halt: AnyKyoot = program((m) => m.halt());
 
 const generate = (generator: Generator<unknown, unknown, unknown>): AnyKyoot => {
   const after = (step: IteratorResult<unknown, unknown>, m: Machine) => {
@@ -179,14 +205,11 @@ export const gen: <A, S extends Row = never>(f: () => Generator<S, A, unknown>) 
 /** Runs `cleanup` when the program ends, whichever way it ends. Interrupts wait for it to finish. */
 export const ensuring =
   <R>(cleanup: () => R) =>
-  <A, S extends Row>(k: Kyoot<A, S>): Kyoot<A, S | BodyRow<R>> => {
-    const cancel = () => toKyoot(cleanup());
-    return within(k, {
-      value: (value, m) => m.cleanUp(cancel, succeed(value)),
-      error: (error, m) => m.cleanUp(cancel, raise(error)),
-      cancel,
-    });
-  };
+  <A, S extends Row>(k: Kyoot<A, S>): Kyoot<A, S | BodyRow<R>> =>
+    within(
+      k,
+      cleaning(() => toKyoot(cleanup())),
+    );
 
 /** Recovers from what the program throws. `Fail.catchAll` is for what it fails with. */
 export const catchDefect =

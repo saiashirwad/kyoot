@@ -3,8 +3,8 @@ import type { OpsOf } from "../effect.ts";
 import * as Fail from "../fail.ts";
 import type { Exit, Interrupted } from "../fail.ts";
 import type { Fiber, FiberExit, FiberOps } from "../fiber.ts";
-import { Machine, type Turn } from "../machine.ts";
-import { install, raise, succeed, type AnyKyoot, type Kyoot } from "../program.ts";
+import { CANCEL, Machine, type MachineOps, type Place, type Turn } from "../machine.ts";
+import { install, Raise, raise, succeed, type AnyKyoot, type Kyoot } from "../program.ts";
 import type { Random } from "../random.ts";
 import type { FailOp, FailureOf, Only, Row } from "../row.ts";
 import { show, showExit, showTime } from "./format.ts";
@@ -48,6 +48,9 @@ export interface SimResult<A, E> {
 interface FiberState {
   readonly handle: Fiber<unknown, unknown>;
   readonly machine: Machine<Exit<unknown, unknown>>;
+  readonly parent: FiberState | undefined;
+  /** Where its parent forked it. */
+  readonly place: Place;
   readonly children: FiberState[];
   /** What it does with its next turn. */
   next: () => Turn<Exit<unknown, unknown>>;
@@ -94,11 +97,19 @@ export function run<A, S extends Row>(
   const resume = (f: FiberState, value: unknown) =>
     enqueue(f, () => f.machine.resume(succeed(value)));
 
-  const spawn = (body: AnyKyoot, name: string): FiberState => {
+  const spawn = (
+    program: AnyKyoot,
+    name: string,
+    parent?: FiberState,
+    place: Place = { scopes: [], cleanup: undefined },
+  ): FiberState => {
+    const body = place.scopes.reduce((k, scope) => install(scope.handlers, scope)(k), program);
     const machine = new Machine<Exit<unknown, unknown>>(Fail.run(body), { preempt: true });
     const f: FiberState = {
       handle: { id: fibers.length, name },
       machine,
+      parent,
+      place,
       children: [],
       next: () => machine.go(),
       until: undefined,
@@ -127,23 +138,25 @@ export function run<A, S extends Row>(
     check();
   };
 
-  const interrupt = (targets: ReadonlyArray<FiberState>) => {
-    for (const f of targets) {
-      if (f.stopping) continue;
-      f.stopping = true;
-      if (!f.machine.cancelAfterCleanup()) enqueue(f, () => f.machine.cancel());
+  /** Has `f` interrupt fibers, wait until they have ended, and then do `then`. */
+  const stop = (f: FiberState, targets: ReadonlyArray<FiberState>, then: () => void) => {
+    // It can't wait for its own end. If it is cleaning up, it carries on with that.
+    const others = targets.filter((other) => other !== f);
+    wait(f, others, () => others.every(hasEnded), then);
+    for (const target of targets) {
+      if (target.stopping) continue;
+      target.stopping = true;
+      if (target.machine.sendTo(CANCEL)) resume(target, undefined);
     }
   };
 
   /** Ends `f`, once the fibers it leaves behind have been stopped. */
-  const finish = (f: FiberState, exit: FiberExit) => {
+  const finish = (f: FiberState, exit: () => FiberExit) => {
     f.stopping = true;
-    interrupt(f.children);
-    const childless = () => f.children.every(hasEnded);
-    wait(f, f.children, childless, () => {
-      f.exit = exit;
+    stop(f, f.children, () => {
+      f.exit = exit();
       ended.push(f);
-      log(f, `done: ${showExit(exit)}`);
+      log(f, `done: ${showExit(f.exit)}`);
       for (const other of fibers) if (other.waiting?.on.includes(f)) other.waiting.check();
     });
   };
@@ -156,12 +169,11 @@ export function run<A, S extends Row>(
     return f;
   };
 
-  const answer = (f: FiberState, { key, payload }: SimOps) => {
+  const answer = (f: FiberState, { key, payload }: SimOps | MachineOps) => {
     switch (key) {
       case "fiber/fork": {
-        const inherited = f.machine.inherited();
-        const body = inherited.reduce((k, handlers) => install(handlers, true)(k), payload.program);
-        const child = spawn(body, payload.name ?? `#${fibers.length}`);
+        const name = payload.name ?? `#${fibers.length}`;
+        const child = spawn(payload.program, name, f, f.machine.fork());
         f.children.push(child);
         log(f, `fork ${child.handle.name}`);
         return resume(f, child.handle);
@@ -176,11 +188,24 @@ export function run<A, S extends Row>(
       case "fiber/interrupt": {
         const on = payload.map(stateOf);
         log(f, `interrupt ${namesOf(on)}`);
-        // It can't wait for its own end. If it is cleaning up, it carries on with that.
-        const others = on.filter((other) => other !== f);
-        const stopped = () => others.every(hasEnded);
-        wait(f, others, stopped, () => resume(f, undefined));
-        return interrupt(on);
+        return stop(f, on, () => resume(f, undefined));
+      }
+      case "fiber/close": {
+        const inside = f.children.filter((child) => child.place.scopes.includes(payload));
+        return stop(f, inside, () => resume(f, undefined));
+      }
+      case "fiber/leave": {
+        const { scope, then } = payload;
+        const parent = f.parent!;
+        log(f, `end ${parent.handle.name}`);
+        return finish(f, () => {
+          // If that program is over by now, then this is all that is left for an error to end.
+          if (!parent.machine.has(scope)) {
+            return then instanceof Raise ? Fail.Exit.defect(then.error) : INTERRUPTED;
+          }
+          if (parent.machine.sendTo(scope.exit(then), f.place)) resume(parent, undefined);
+          return INTERRUPTED;
+        });
       }
       case "fiber/stop":
         f.stopping = true;
@@ -211,10 +236,12 @@ export function run<A, S extends Row>(
     runnable.delete(f);
     const turn = f.next();
     switch (turn.outcome) {
-      case "done":
-        return finish(f, f.stopping ? INTERRUPTED : turn.value);
+      case "done": {
+        const exit = f.stopping ? INTERRUPTED : turn.value;
+        return finish(f, () => exit);
+      }
       case "threw":
-        return finish(f, Fail.Exit.defect(turn.error));
+        return finish(f, () => Fail.Exit.defect(turn.error));
       case "preempted": {
         const { key, payload } = turn;
         return enqueue(f, () => {
@@ -225,7 +252,7 @@ export function run<A, S extends Row>(
       }
       case "suspended":
         try {
-          return answer(f, turn as unknown as SimOps);
+          return answer(f, turn as unknown as SimOps | MachineOps);
         } catch (error) {
           return enqueue(f, () => f.machine.resume(raise(error)));
         }

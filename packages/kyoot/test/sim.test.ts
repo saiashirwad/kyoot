@@ -223,6 +223,26 @@ test("a trace shows handled effects as they run, and only those that do", () => 
   }
 });
 
+test("a trace tells which fiber ended a program", () => {
+  const job = Fiber.fork(Log.write("x"), { name: "job" }).flatMap(Fiber.join);
+  const program = Kyoot.gen(function* () {
+    return yield* Fiber.join(yield* Fiber.fork(job, { name: "outer" }));
+  }).pipe(Log.write.control(() => "stopped"));
+  const strategy = Sim.bounded({ preemptions: 0 });
+  assert.deepEqual(Sim.format(Sim.run(program, { seed: 0, strategy }).trace).split("\n"), [
+    "main   fork outer",
+    "       wait for outer",
+    "outer  fork job",
+    "       wait for job",
+    `job    log/write "x"`,
+    "       end outer",
+    "       done: interrupted",
+    "outer  end main",
+    "       done: interrupted",
+    `main   done: ok "stopped"`,
+  ]);
+});
+
 test("a trace has no times if no time passes, and can name the fiber on every line", () => {
   const { trace } = Sim.run(worker("a").pipe(Log.handle({ write: () => {} })), { seed: 0 });
   const [first, ...rest] = [`log/write "a0"`, `log/write "a1"`, `log/write "a2"`, `done: ok "a"`];

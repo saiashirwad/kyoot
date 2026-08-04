@@ -26,7 +26,7 @@ async function buy(fan: string) {
 }
 ```
 
-There is a bug in it. You may have spotted it, but to prove it you would need a fake database and a lot of luck with the timing. Keep it in mind for later.
+It has a race condition. If two people buy at the same moment, they can both see that there is one ticket left, and then they both get it. To see that happen you would need a fake database and a lot of luck with the timing. We'll come back to it.
 
 This is the same function in kyoot:
 
@@ -51,7 +51,7 @@ It reads almost the same, but the database is gone. `Tickets.left()` doesn't loo
 
 If you know exceptions, you know half of how that works. `throw` stops a function, and whoever has a `try` around it decides what happens next. An effect does that too, except that the function can go on afterwards, with an answer.
 
-So everything a program wants from the outside world goes through one door, and you can put anything behind it. It can be an array in a test, or a real database. It can be a person who takes a week to reply. Or it can be a scheduler that runs `buy` twice at the same time, in a different order on every try, until it finds that bug. All of these are below, and `buy` stays the same in each of them.
+So everything a program wants from the outside world goes through one door, and you can put anything behind it. It can be an array in a test, or a real database. It can be a person who takes a week to reply. Or it can be a scheduler that runs `buy` twice at the same time, in a different order on every try, until two people get the same ticket. All of these are below, and `buy` stays the same in each of them.
 
 ## Programs and their types
 
@@ -174,7 +174,7 @@ Start the same program with that a week later, on another machine, and it stops 
 
 ### In the simulator
 
-Now for that bug. Ada and Bob both want the last ticket:
+Back to that race condition. Ada and Bob both want the last ticket:
 
 ```ts
 import { Fiber } from "kyoot";

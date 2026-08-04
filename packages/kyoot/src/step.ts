@@ -1,110 +1,113 @@
 import {
-  nameOfKey,
-  type AnswerOf,
+  FAIL,
+  perform,
+  raise,
+  succeed,
   type AnyKyoot,
-  type AnyOp,
   type Kyoot,
-  type NameOf,
-  type OnlyU,
-  type PayloadOf,
+  type Only,
+  type Op,
   type Row,
-  type TokenOf,
 } from "./core.ts";
-import { openSession, type Answer as SessionAnswer, type Session, type Turn } from "./session.ts";
+import { Machine, type Turn } from "./machine.ts";
 
 export interface Done<A> {
   readonly done: true;
   readonly value: A;
 }
 
-interface PendingAt<A, S extends Row, O extends AnyOp> extends Disposable {
+interface PendingAt<A, S extends Row, Key, P, Answer, E> extends Disposable {
   readonly done: false;
-  readonly _id: TokenOf<O>;
-  readonly key: NameOf<O>;
-  readonly payload: PayloadOf<O>;
-  resume(value: AnswerOf<O>): Step<A, S>;
-
-  resumeWith(program: Kyoot<AnswerOf<O>, S>): Step<A, S>;
+  readonly key: Key;
+  readonly payload: P;
+  /** Answers the op. */
+  resume(answer: Answer): Step<A, S>;
+  /** Fails the op, in a way it declares. */
+  fail(error: E): Step<A, S>;
+  /** Throws at the op, like a bug in its handler would. */
   raise(error: unknown): Step<A, S>;
+  /** Abandons the program. Its cleanup may still ask for things. */
   cancel(): Step<undefined, S>;
 }
 
-export type Pending<A, S extends Row> = S extends unknown ? PendingAt<A, S, S> : never;
+/** A program waiting for someone to answer one of the ops in its row. Checking `key` tells which. */
+export type Pending<A, S extends Row, Asked extends Row = S> =
+  Asked extends Op<infer Key, infer P, infer Answer, infer E>
+    ? PendingAt<A, S, Key, P, Answer, E>
+    : never;
 
 export type Step<A, S extends Row = never> = Done<A> | Pending<A, S>;
 
-type AnyStep = Done<unknown> | PendingHandle;
+export type AnyStep = Done<unknown> | PendingAt<unknown, any, string, unknown, unknown, unknown>;
 
-class PendingHandle implements Disposable {
-  readonly done = false;
-  readonly _id: PropertyKey;
-  readonly key: string;
-  readonly payload: unknown;
-  private used = false;
-  private readonly session: Session<any>;
+export type Answer =
+  | { readonly kind: "resume"; readonly value: unknown }
+  | { readonly kind: "fail"; readonly error: unknown }
+  | { readonly kind: "raise"; readonly error: unknown }
+  | { readonly kind: "cancel" };
 
-  constructor(session: Session<any>, token: PropertyKey, payload: unknown) {
-    this.session = session;
-    this._id = token;
-    this.key = nameOfKey(token);
-    this.payload = payload;
+/** Answers the op a machine is suspended at. */
+export const give = (machine: Machine, answer: Answer): Turn => {
+  switch (answer.kind) {
+    case "resume":
+      return machine.resume(succeed(answer.value));
+    case "fail":
+      return machine.resume(perform(FAIL, answer.error));
+    case "raise":
+      return machine.resume(raise(answer.error));
+    case "cancel":
+      return machine.cancel();
   }
+};
 
-  resume(value: unknown): AnyStep {
-    return this.answer({ kind: "resume", value });
-  }
+/** An op that a machine is suspended at, for a host to answer once. */
+export const pending = (
+  machine: Machine,
+  { key, payload }: Exclude<Turn, { readonly outcome: "done" }>,
+  answer: (answer: Answer) => AnyStep,
+): AnyStep => {
+  let used = false;
+  const once = (a: Answer): any => {
+    if (used) throw new Error("step already used");
+    used = true;
+    return answer(a);
+  };
+  return {
+    done: false,
+    key,
+    payload,
+    resume: (value) => once({ kind: "resume", value }),
+    fail: (error) => once({ kind: "fail", error }),
+    raise: (error) => once({ kind: "raise", error }),
+    cancel: () => once({ kind: "cancel" }),
+    [Symbol.dispose]: () => {
+      if (used) return;
+      used = true;
+      machine[Symbol.dispose]();
+    },
+  };
+};
 
-  resumeWith(program: AnyKyoot): AnyStep {
-    return this.answer({ kind: "resumeWith", program });
-  }
-
-  raise(error: unknown): AnyStep {
-    return this.answer({ kind: "raise", error });
-  }
-
-  cancel(): AnyStep {
-    return this.answer({ kind: "cancel" });
-  }
-
-  [Symbol.dispose](): void {
-    if (this.used) return;
-    this.used = true;
-    this.session[Symbol.dispose]();
-  }
-
-  private answer(answer: SessionAnswer): AnyStep {
-    if (this.used) throw new Error("step already used");
-    this.used = true;
-    return toStep(this.session, this.session.turn(answer));
-  }
+/** Runs a program up to the first op it leaves unhandled, for the caller to answer. */
+export function step<A, S extends Row>(program: Kyoot<A, S>): Step<A, S> {
+  const machine = new Machine(program as AnyKyoot);
+  const next = (turn: Turn): AnyStep =>
+    turn.outcome === "done"
+      ? { done: true, value: turn.value }
+      : pending(machine, turn, (answer) => next(give(machine, answer)));
+  return next(machine.go()) as Step<A, S>;
 }
 
-export function toStep(session: Session<any>, turn: Turn<any>): AnyStep {
-  switch (turn.outcome) {
-    case "done":
-      return { done: true, value: turn.value };
-    case "suspended":
-      return new PendingHandle(session, turn.key, turn.payload);
-    case "preempted":
-      throw new Error("step session preempted unexpectedly");
-    case "yielded":
-      throw new Error("step session yielded unexpectedly");
+/** Runs a program that has all its effects handled. */
+export function runSync<A, S extends Row>(program: Kyoot<A, S> & Only<S>): A {
+  const machine = new Machine<A>(program);
+  const turn = machine.go();
+  if (turn.outcome === "done") return turn.value;
+  const error = new Error(`runSync encountered unhandled effect '${turn.key}'`);
+  try {
+    machine[Symbol.dispose]();
+  } catch (cause) {
+    error.cause = cause;
   }
-}
-
-export function step<A, S extends Row>(k: Kyoot<A, S>): Step<A, S> {
-  const s = openSession(k as AnyKyoot);
-  return toStep(s, s.start()) as Step<A, S>;
-}
-
-export function runSync<A, S extends Row>(k: Kyoot<A, S> & OnlyU<S>): A {
-  const s = openSession(k as AnyKyoot);
-  const t = s.start();
-  if (t.outcome === "done") return t.value as A;
-  if (t.outcome === "suspended" || t.outcome === "preempted") {
-    const display = nameOfKey(t.key);
-    s[Symbol.dispose]();
-    throw new Error(`runSync encountered unhandled effect '${display}'`);
-  }
-  throw new Error("runSync yielded unexpectedly");
+  throw error;
 }

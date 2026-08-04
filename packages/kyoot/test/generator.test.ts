@@ -1,65 +1,20 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { Clock, effect, Fail, Fiber, Kyoot } from "../src/index.ts";
+import { Clock, effect, Fail, Fiber, Kyoot, op } from "../src/index.ts";
 import * as Sim from "../src/sim/index.ts";
+import { Resource } from "./support.ts";
 
-const StopId = Symbol("stop");
-const Stop = effect<string, never>()(StopId, "stop");
-const HoldId = Symbol("hold");
-const Hold = effect<undefined, undefined>()(HoldId, "hold");
-const MissingId = Symbol("missing");
-const Missing = effect<undefined, never>()(MissingId, "missing");
-const CleanupId = Symbol("cleanup");
-const Cleanup = effect<undefined, undefined>()(CleanupId, "cleanup");
-
-// Local stand-in for the deleted Resource module, built on effect() + ensuring.
-type ResourceOp = {
-  readonly open: Kyoot<unknown, any>;
-  readonly close: (r: any) => Kyoot<unknown, any>;
-};
-
-const ResFxId = Symbol("resource");
-const ResFx = effect<ResourceOp, unknown>()(ResFxId, "resource");
-
-const acquireRes = <R>(open: Kyoot<R, any>, close: (r: R) => Kyoot<unknown, any>): Kyoot<R, any> =>
-  ResFx({ open: open as never, close: close as never }) as never;
-
-const runRes = (k: Kyoot<any, any>): Kyoot<any, never> =>
-  Kyoot.gen(function* () {
-    const finalizers: Array<() => unknown> = [];
-    const finalize = (): Kyoot<unknown, any> =>
-      Kyoot.gen(function* () {
-        let failed: { defect: unknown } | undefined;
-        const record = (defect: unknown): Kyoot<void, never> => (
-          (failed ??= { defect }),
-          Kyoot.succeed(undefined)
-        );
-        for (let i = finalizers.length - 1; i >= 0; i--) {
-          let r: unknown;
-          try {
-            r = finalizers[i]!();
-          } catch (defect) {
-            record(defect);
-            continue;
-          }
-          if (Kyoot.isKyoot(r)) yield* r.pipe(Kyoot.catchDefect(record));
-        }
-        if (failed !== undefined) throw failed.defect;
-      }) as never;
-    const scope = k.pipe(
-      ResFx.control((_res, resume) =>
-        resume.with(
-          _res.open.map((r) => {
-            finalizers.push(() => _res.close(r));
-            return r;
-          }) as never,
-        ),
-      ),
-    );
-    return yield* scope.pipe(Kyoot.ensuring(finalize()));
-  }) as never;
-
-const Resource = { acquire: acquireRes, run: runRes, intercept: ResFx.intercept };
+const {
+  stop: Stop,
+  hold: Hold,
+  missing: Missing,
+  cleanup: Cleanup,
+} = effect("test", {
+  stop: op<string, never>(),
+  hold: op(),
+  missing: op<void, never>(),
+  cleanup: op(),
+});
 
 test("generator: finally runs when Fail.run drops the continuation", () => {
   const events: string[] = [];
@@ -74,7 +29,7 @@ test("generator: finally runs when Fail.run drops the continuation", () => {
   assert.deepEqual(events, ["finally"]);
 });
 
-test("generator: catchAll recovers, then the dropped frame closes", () => {
+test("generator: a failed program closes before catchAll recovers from it", () => {
   const events: string[] = [];
   const prog = Kyoot.gen(function* () {
     try {
@@ -83,15 +38,13 @@ test("generator: catchAll recovers, then the dropped frame closes", () => {
       events.push("finally");
     }
   }).pipe(
-    Fail.catchAll(() =>
-      Kyoot.sync(() => {
-        events.push("recover");
-        return "recovered";
-      }),
-    ),
+    Fail.catchAll(() => {
+      events.push("recover");
+      return "recovered";
+    }),
   );
   assert.equal(Kyoot.runSync(prog), "recovered");
-  assert.deepEqual(events, ["recover", "finally"]);
+  assert.deepEqual(events, ["finally", "recover"]);
 });
 
 test("generator: finally runs when Fail.orThrow drops the continuation", () => {
@@ -119,7 +72,7 @@ test("generator: finally runs when a custom handler answers without resuming", (
       events.push("finally");
     }
     return "unreachable";
-  }).pipe(Stop.control((reason) => Kyoot.succeed(`stopped: ${reason}`)));
+  }).pipe(Stop.control((reason) => `stopped: ${reason}`));
   assert.equal(Kyoot.runSync(prog), "stopped: now");
   assert.deepEqual(events, ["finally"]);
 });
@@ -150,7 +103,7 @@ test("generator: a defect closes the frames it unwinds past", () => {
     try {
       yield* Kyoot.gen(function* () {
         try {
-          yield* Kyoot.sync(() => {
+          yield* Kyoot.defer(() => {
             throw boom;
           });
         } finally {
@@ -201,7 +154,9 @@ test("generator: finally still runs on normal completion and on a thrown error",
 test("generator: finally runs before an outer Resource releases", () => {
   const events: string[] = [];
   const prog = Kyoot.gen(function* () {
-    yield* Resource.acquire(Kyoot.succeed("conn"), () => Kyoot.sync(() => events.push("release")));
+    yield* Resource.acquire(Kyoot.succeed("conn"), () => {
+      events.push("release");
+    });
     try {
       yield* Fail.fail("stop");
     } finally {
@@ -218,12 +173,12 @@ test("generator: a finally may perform effects while its frame is cancelled", ()
     try {
       yield* Fail.fail("stop");
     } finally {
-      yield* Cleanup(undefined);
+      yield* Cleanup();
       events.push("after the effect");
     }
   }).pipe(
     Cleanup.handle(() =>
-      Kyoot.sync((): undefined => {
+      Kyoot.defer((): undefined => {
         events.push("cleanup handled");
         return undefined;
       }),
@@ -241,7 +196,9 @@ test("generator: a finally that throws is a defect, raised after the rest of the
     throw boom;
   };
   const prog = Kyoot.gen(function* () {
-    yield* Resource.acquire(Kyoot.succeed("conn"), () => Kyoot.sync(() => events.push("release")));
+    yield* Resource.acquire(Kyoot.succeed("conn"), () => {
+      events.push("release");
+    });
     try {
       yield* Fail.fail("stop");
     } finally {
@@ -263,7 +220,7 @@ test("generator: an unhandled effect at the edge closes the frame", () => {
   });
   assert.throws(
     () => Kyoot.runSync(prog as never),
-    (e: unknown) => e instanceof Error && e.message.includes("unhandled effect 'stop'"),
+    (e: unknown) => e instanceof Error && e.message.includes("unhandled effect 'test/stop'"),
   );
   assert.deepEqual(events, ["finally"]);
 });
@@ -296,10 +253,10 @@ test("generator: a drop that ends in an unhandled effect still closes the frame"
     } finally {
       events.push("finally");
     }
-  }).pipe(Stop.control(() => Missing(undefined)));
+  }).pipe(Stop.control(() => Missing()));
   assert.throws(
     () => Kyoot.runSync(prog as never),
-    (e: unknown) => e instanceof Error && e.message.includes("unhandled effect 'missing'"),
+    (e: unknown) => e instanceof Error && e.message.includes("unhandled effect 'test/missing'"),
   );
   assert.deepEqual(events, ["finally"]);
 });
@@ -308,19 +265,19 @@ test("generator: a claimed continuation that never lands closes too", () => {
   const events: string[] = [];
   const prog = Kyoot.gen(function* () {
     try {
-      yield* Hold(undefined);
+      yield* Hold();
     } finally {
       events.push("finally");
     }
   }).pipe(
     Hold.control((_payload, resume) => {
       const landing = resume(undefined);
-      return Missing(undefined).flatMap(() => landing);
+      return Missing().flatMap(() => landing);
     }),
   );
   assert.throws(
     () => Kyoot.runSync(prog as never),
-    (e: unknown) => e instanceof Error && e.message.includes("unhandled effect 'missing'"),
+    (e: unknown) => e instanceof Error && e.message.includes("unhandled effect 'test/missing'"),
   );
   assert.deepEqual(events, ["finally"]);
 });
@@ -329,7 +286,7 @@ test("generator: frames queued behind a cleanup program close when the machine s
   const events: string[] = [];
   const inner = Kyoot.gen(function* () {
     try {
-      yield* Resource.acquire(Kyoot.succeed(1), () => Missing(undefined));
+      yield* Resource.acquire(Kyoot.succeed(1), () => Missing());
       yield* Stop("now");
     } finally {
       events.push("inner");
@@ -348,10 +305,10 @@ test("generator: frames queued behind a cleanup program close when the machine s
     } finally {
       events.push("outer");
     }
-  }).pipe(Stop.control(() => Kyoot.succeed("stopped")));
+  }).pipe(Stop.control(() => "stopped"));
   assert.throws(
     () => Kyoot.runSync(outer as never),
-    (e: unknown) => e instanceof Error && e.message.includes("unhandled effect 'missing'"),
+    (e: unknown) => e instanceof Error && e.message.includes("unhandled effect 'test/missing'"),
   );
   assert.deepEqual(events, ["inner", "middle", "outer"]);
 });
@@ -382,7 +339,7 @@ test("generator: an outer finally that throws replaces the inner one's error", (
   assert.deepEqual(events, ["inner", "outer"]);
 });
 
-test("generator: the outer error also wins when the machine stops with a stack", () => {
+test("generator: an unhandled effect is what gets reported, whatever the cleanup throws", () => {
   const events: string[] = [];
   const inner = new Error("inner");
   const outer = new Error("outer");
@@ -393,7 +350,7 @@ test("generator: the outer error also wins when the machine stops with a stack",
     try {
       yield* Kyoot.gen(function* () {
         try {
-          yield* Missing(undefined);
+          yield* Missing();
         } finally {
           events.push("inner");
           raise(inner);
@@ -406,7 +363,10 @@ test("generator: the outer error also wins when the machine stops with a stack",
   });
   assert.throws(
     () => Kyoot.runSync(prog as never),
-    (e: unknown) => e === outer,
+    (e: unknown) =>
+      e instanceof Error &&
+      e.message.includes("unhandled effect 'test/missing'") &&
+      e.cause === outer,
   );
   assert.deepEqual(events, ["inner", "outer"]);
 });
@@ -414,9 +374,11 @@ test("generator: the outer error also wins when the machine stops with a stack",
 test("generator: a handler that discards the resume token still drops the continuation", () => {
   const events: string[] = [];
   const prog = Kyoot.gen(function* () {
-    yield* Resource.acquire(Kyoot.succeed(1), () => Kyoot.sync(() => events.push("release")));
+    yield* Resource.acquire(Kyoot.succeed(1), () => {
+      events.push("release");
+    });
     try {
-      yield* Hold(undefined);
+      yield* Hold();
     } finally {
       events.push("finally");
     }
@@ -437,7 +399,7 @@ test("generator: a token saved past a closed continuation cannot restore it", ()
   let token: unknown;
   const prog = Kyoot.gen(function* () {
     try {
-      yield* Hold(undefined);
+      yield* Hold();
       events.push("resumed");
     } finally {
       events.push("finally");
@@ -445,12 +407,12 @@ test("generator: a token saved past a closed continuation cannot restore it", ()
   }).pipe(
     Hold.control((_payload, resume) => {
       token = resume(undefined);
-      return Missing(undefined);
+      return Missing();
     }),
   );
   assert.throws(
     () => Kyoot.runSync(prog as never),
-    (e: unknown) => e instanceof Error && e.message.includes("unhandled effect 'missing'"),
+    (e: unknown) => e instanceof Error && e.message.includes("unhandled effect 'test/missing'"),
   );
   assert.deepEqual(events, ["finally"]);
   assert.throws(
@@ -465,24 +427,26 @@ test("generator: a dropped continuation releases its resources when the machine 
   const held = Kyoot.gen(function* () {
     try {
       yield* Kyoot.gen(function* () {
-        yield* Resource.acquire(Kyoot.succeed(1), () => Kyoot.sync(() => events.push("release")));
-        yield* Hold(undefined);
+        yield* Resource.acquire(Kyoot.succeed(1), () => {
+          events.push("release");
+        });
+        yield* Hold();
       }).pipe(Resource.run);
     } finally {
       events.push("outer");
     }
   });
   const answer = Kyoot.gen(function* () {
-    yield* Resource.acquire(Kyoot.succeed(2), () => Missing(undefined));
+    yield* Resource.acquire(Kyoot.succeed(2), () => Missing());
     yield* Stop("now");
   }).pipe(Resource.run);
   const prog = held.pipe(
     Hold.control(() => answer),
-    Stop.control(() => Kyoot.succeed(undefined)),
+    Stop.control(() => undefined),
   );
   assert.throws(
     () => Kyoot.runSync(prog as never),
-    (e: unknown) => e instanceof Error && e.message.includes("unhandled effect 'missing'"),
+    (e: unknown) => e instanceof Error && e.message.includes("unhandled effect 'test/missing'"),
   );
   assert.deepEqual(events, ["release", "outer"]);
 });
@@ -494,12 +458,12 @@ test("generator: an abort during cleanup replaces the error a finally raised", (
     throw boom;
   };
   const prog = Kyoot.gen(function* () {
-    yield* Resource.acquire(Kyoot.succeed("outer"), () => Cleanup(undefined));
+    yield* Resource.acquire(Kyoot.succeed("outer"), () => Cleanup());
     try {
       yield* Kyoot.gen(function* () {
-        yield* Resource.acquire(Kyoot.succeed("inner"), () =>
-          Kyoot.sync(() => events.push("inner release")),
-        );
+        yield* Resource.acquire(Kyoot.succeed("inner"), () => {
+          events.push("inner release");
+        });
         yield* Stop("now");
       }).pipe(Resource.run);
     } finally {
@@ -508,8 +472,8 @@ test("generator: an abort during cleanup replaces the error a finally raised", (
     }
   }).pipe(
     Resource.run,
-    Stop.control(() => Kyoot.succeed(undefined)),
-    Cleanup.control(() => Kyoot.succeed("cleanup aborted")),
+    Stop.control(() => undefined),
+    Cleanup.control(() => "cleanup aborted"),
   );
   assert.equal(Kyoot.runSync(prog), "cleanup aborted");
   assert.deepEqual(events, ["inner release", "finally"]);

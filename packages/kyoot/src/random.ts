@@ -1,13 +1,12 @@
-import { effect, type Op, type OpId } from "./core.ts";
+import { effect, op } from "./core.ts";
 
-export const RANDOM_ID = Symbol("random");
+const ops = effect("random", {
+  /** A number from 0 up to, but not including, 1. */
+  next: op<void, number>(),
+});
 
-export type RandomOp = Op<OpId<typeof RANDOM_ID, "random">, void, number>;
-
-const random = effect<void, number>()(RANDOM_ID, "random");
-
-export const next = random();
-
-export const int = (max: number) => next.map((x) => Math.floor(x * max));
-
-export const Random = { next, int };
+export const Random = {
+  ...ops,
+  /** A whole number from 0 up to, but not including, `max`. */
+  int: (max: number) => ops.next().map((x) => Math.floor(x * max)),
+};

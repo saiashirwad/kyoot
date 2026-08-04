@@ -1,26 +1,42 @@
-import { KyootImpl, makeHandler, node, raise, succeed, unit } from "./core.ts";
-import type { AnyKyoot, OnOp, RuntimeResume } from "./core.ts";
+import { FAIL, node, raise, succeed, unit, type AnyKyoot, type Handlers } from "./core.ts";
 
-export type Outcome = "done" | "suspended" | "yielded" | "preempt";
-
-const STALE = "resume used outside the operation it answers";
+/** Where a machine stopped. */
+export type Turn<A = unknown> =
+  | { readonly outcome: "done"; readonly value: A }
+  /** At an op that no handler answers, so the driver has to. */
+  | { readonly outcome: "suspended"; readonly key: string; readonly payload: unknown }
+  /** In front of an op that a handler is about to answer. Only with `preempt`. */
+  | { readonly outcome: "preempted"; readonly key: string; readonly payload: unknown };
 
 const notAProgram = (value: unknown) =>
   new TypeError(`expected a Kyoot program, got ${String(value)}`);
 
-/**
- * The types promise a program from every callback, but `any` gets through, and the loop would read
- * a missing one as the end of the run and skip the cleanup.
- */
+/** The types promise a program from every callback, but `any` gets through. */
 const given = (value: AnyKyoot): AnyKyoot => value ?? raise(notAProgram(value));
 
+/** What to do when the program running above this on the stack is over. */
 interface Frame {
-  value?(v: unknown, m: Machine): AnyKyoot | undefined;
-  error?(e: unknown, m: Machine): AnyKyoot | undefined;
+  /** It ended with a value. Without this, the value passes through. */
+  value?(value: unknown, m: Machine): AnyKyoot;
+  /** It threw. Without this, so does the program below. */
+  error?(error: unknown, m: Machine): AnyKyoot;
+  /** It was abandoned. Returns the cleanup that takes, if any. */
   cancel?(m: Machine): AnyKyoot | undefined;
+  /** Called first in every case, to restore the handlers in reach below. */
+  leave?(m: Machine): void;
 }
 
-type Entry = Frame | KyootImpl<unknown> | ((a: unknown) => unknown);
+class ThenFrame implements Frame {
+  readonly f: (value: unknown) => AnyKyoot;
+
+  constructor(f: (value: unknown) => AnyKyoot) {
+    this.f = f;
+  }
+
+  value(value: unknown): AnyKyoot {
+    return given(this.f(value));
+  }
+}
 
 class GenFrame implements Frame {
   readonly generator: Generator<AnyKyoot, unknown, unknown>;
@@ -29,76 +45,77 @@ class GenFrame implements Frame {
     this.generator = generator;
   }
 
-  value(v: unknown, m: Machine): AnyKyoot {
-    return this.step(this.generator.next(v), m);
+  value(value: unknown, m: Machine): AnyKyoot {
+    return this.after(this.generator.next(value), m);
   }
 
-  error(e: unknown, m: Machine): AnyKyoot {
-    return this.step(this.generator.throw(e), m);
+  error(error: unknown, m: Machine): AnyKyoot {
+    return this.after(this.generator.throw(error), m);
   }
 
   cancel(m: Machine): AnyKyoot | undefined {
     const step = this.generator.return(undefined);
-    return step.done ? undefined : this.step(step, m);
+    return step.done ? undefined : this.after(step, m);
   }
 
-  private step(step: IteratorResult<AnyKyoot, unknown>, m: Machine): AnyKyoot {
-    while (!step.done) {
-      const yielded = node(step.value);
-      if (yielded?._tag !== "pure" || !m.spend()) {
-        m.push(this);
-        return given(step.value);
-      }
-      step = this.generator.next(yielded.a);
-    }
-    return succeed(step.value);
+  private after(step: IteratorResult<AnyKyoot, unknown>, m: Machine): AnyKyoot {
+    if (step.done) return succeed(step.value);
+    m.stack.push(this);
+    return given(step.value);
   }
 }
 
 class HandlerFrame implements Frame {
-  readonly value?: undefined;
-  readonly key: PropertyKey;
-  readonly onOp: OnOp;
+  readonly handlers: Handlers;
   readonly index: number;
-  readonly prev: HandlerFrame | undefined;
+  readonly outer: HandlerFrame | undefined;
 
-  constructor(key: PropertyKey, onOp: OnOp, index: number, prev: HandlerFrame | undefined) {
-    this.key = key;
-    this.onOp = onOp;
+  constructor(handlers: Handlers, index: number, outer: HandlerFrame | undefined) {
+    this.handlers = handlers;
     this.index = index;
-    this.prev = prev;
+    this.outer = outer;
+  }
+
+  leave(m: Machine): void {
+    m.scope = this.outer;
   }
 }
 
-class Mask implements Frame {
+/** A program waiting for the answer to an op. Above it runs the handler that is working on one. */
+class OpFrame implements Frame {
   readonly handler: HandlerFrame;
   readonly index: number;
-  readonly prev: Mask | undefined;
+  readonly scope: HandlerFrame | undefined;
 
-  constructor(handler: HandlerFrame, index: number, prev: Mask | undefined) {
+  constructor(handler: HandlerFrame, index: number, scope: HandlerFrame | undefined) {
     this.handler = handler;
     this.index = index;
-    this.prev = prev;
+    this.scope = scope;
   }
 
-  value(answer: unknown, m: Machine): AnyKyoot {
-    return m.cancelTo(this.handler.index, succeed(answer));
+  leave(m: Machine): void {
+    m.scope = this.scope;
   }
 
-  error(e: unknown, m: Machine): AnyKyoot {
-    return m.cancelTo(this.handler.index, raise(e));
+  // The handler ended without resuming, so its result replaces the program it handles.
+  value(value: unknown, m: Machine): AnyKyoot {
+    return m.unwind(this.handler.index, succeed(value));
+  }
+
+  error(error: unknown, m: Machine): AnyKyoot {
+    return m.unwind(this.handler.index, raise(error));
   }
 }
 
 class CatchFrame implements Frame {
-  readonly f: (d: unknown) => AnyKyoot;
+  readonly f: (defect: unknown) => AnyKyoot;
 
-  constructor(f: (d: unknown) => AnyKyoot) {
+  constructor(f: (defect: unknown) => AnyKyoot) {
     this.f = f;
   }
 
-  error(e: unknown): AnyKyoot {
-    return this.f(e);
+  error(error: unknown): AnyKyoot {
+    return this.f(error);
   }
 }
 
@@ -109,12 +126,14 @@ class EnsureFrame implements Frame {
     this.cleanup = cleanup;
   }
 
-  value(v: unknown): AnyKyoot {
-    return this.cleanup.flatMap(() => succeed(v));
+  value(value: unknown, m: Machine): AnyKyoot {
+    m.stack.push(new UnwindFrame(m.stack.length, succeed(value)));
+    return this.cleanup;
   }
 
-  error(e: unknown): AnyKyoot {
-    return this.cleanup.flatMap(() => raise(e));
+  error(error: unknown, m: Machine): AnyKyoot {
+    m.stack.push(new UnwindFrame(m.stack.length, raise(error)));
+    return this.cleanup;
   }
 
   cancel(): AnyKyoot {
@@ -122,208 +141,149 @@ class EnsureFrame implements Frame {
   }
 }
 
-class Unwind implements Frame {
-  readonly cancel?: undefined;
+/** Cleanup is running above this. After it, unwinding goes on down to `index`, and then `then` runs. */
+class UnwindFrame implements Frame {
   readonly index: number;
   readonly then: AnyKyoot;
-  /** The whole program was cancelled, so nothing its cleanup does may bring it back. */
-  readonly final: boolean;
 
-  constructor(index: number, then: AnyKyoot, final: boolean) {
+  constructor(index: number, then: AnyKyoot) {
     this.index = index;
     this.then = then;
-    this.final = final;
   }
 
   value(_: unknown, m: Machine): AnyKyoot {
-    return m.cancelTo(this.index, this.then, this.final);
+    return m.unwind(this.index, this.then);
   }
 
-  error(e: unknown, m: Machine): AnyKyoot {
-    return m.cancelTo(this.index, raise(e), this.final);
+  error(error: unknown, m: Machine): AnyKyoot {
+    return m.unwind(this.index, raise(error));
   }
 }
 
-const resumer = (mask: Mask): RuntimeResume => {
-  const resume = (value: unknown): AnyKyoot => new KyootImpl("resume", mask, value);
-  resume.with = (program: AnyKyoot): AnyKyoot => new KyootImpl("resumeWith", mask, program);
-  return resume;
-};
+/** Runs one program, up to the next point where a driver has a say. */
+export class Machine<A = unknown> implements Disposable {
+  readonly stack: Frame[] = [];
+  /** The innermost handler in reach of the code that is running. */
+  scope: HandlerFrame | undefined;
+  private current: AnyKyoot;
+  private cancelled = false;
+  private readonly preempt: boolean;
 
-export class Machine {
-  private readonly stack: Entry[] = [];
-  private handlers: Map<PropertyKey, HandlerFrame> | undefined;
-  private mask: Mask | undefined;
-  private current!: AnyKyoot;
-  private remaining = Infinity;
-  preempt = false;
-  private allowNextOp = false;
-
-  value: unknown;
-  key: PropertyKey = "";
-  payload: unknown;
-
-  start(program: AnyKyoot, budget = Infinity): Outcome {
+  constructor(program: AnyKyoot, options: { readonly preempt?: boolean } = {}) {
     this.current = program;
-    return this.run(budget);
+    this.preempt = options.preempt ?? false;
   }
 
-  continue(budget = Infinity): Outcome {
-    return this.run(budget);
+  /** Starts the program, or lets it past the op it was preempted at. */
+  go(): Turn<A> {
+    return this.run(true);
   }
 
-  resume(value: unknown, budget = Infinity): Outcome {
-    this.current = succeed(value);
-    return this.run(budget);
-  }
-
-  resumeWith(program: AnyKyoot, budget = Infinity): Outcome {
+  /** Puts `program` in the place of the op the machine is suspended at. */
+  resume(program: AnyKyoot): Turn<A> {
     this.current = program;
-    return this.run(budget);
+    return this.run();
   }
 
-  raise(error: unknown, budget = Infinity): Outcome {
-    this.current = raise(error);
-    return this.run(budget);
+  /** Abandons the program and runs its cleanup. Cleanup that was already running is cut short. */
+  cancel(): Turn<A> {
+    this.cancelled = true;
+    this.current = this.unwind(0, unit);
+    return this.run();
   }
 
-  cancel(budget = Infinity): Outcome {
-    // The op a preempted machine was let past is never performed; the cleanup's first op is not it.
-    this.allowNextOp = false;
-    this.current = this.cancelTo(0, unit, true);
-    return this.run(budget);
+  /** Has the machine cancel itself once the cleanup it is in is done. False if it isn't in any. */
+  cancelAfterCleanup(): boolean {
+    this.cancelled = this.isCleaningUp();
+    return this.cancelled;
   }
 
-  snapshotHandlers(): ReadonlyArray<readonly [PropertyKey, OnOp]> {
-    return this.visibleHandlers().map((h) => [h.key, h.onOp] as const);
+  [Symbol.dispose](): void {
+    while (this.cancel().outcome !== "done");
   }
 
-  /**
-   * Handler frames visible at the current point. With a key: that key's
-   * chain, innermost first, skipping frames an active mask hides. Without:
-   * every visible frame in stack order, excluding local handlers.
-   */
-  private visibleHandlers(key?: PropertyKey): HandlerFrame[] {
-    const stack = this.stack;
-    if (key !== undefined) {
-      let m = this.mask;
-      while (m !== undefined && stack[m.index] !== m) m = m.prev;
-      this.mask = m;
-      const frames: HandlerFrame[] = [];
-      for (let h = this.top(key); h !== undefined; h = h.prev) {
-        while (m !== undefined && m.handler.index > h.index) m = m.prev;
-        if (m !== undefined && h.index < m.index) continue;
-        frames.push(h);
-      }
-      return frames;
+  /** The handlers a fiber forked here inherits, innermost first. Failures stay with their own fiber. */
+  inherited(): ReadonlyArray<Handlers> {
+    const handlers: Handlers[] = [];
+    for (let h = this.scope; h !== undefined; h = h.outer) {
+      if (!(FAIL in h.handlers)) handlers.push(h.handlers);
     }
-    const masks: Mask[] = [];
-    for (let m = this.mask; m !== undefined; m = m.prev) {
-      if (stack[m.index] === m) masks.push(m);
-    }
-    const frames: HandlerFrame[] = [];
-    for (let i = 0; i < stack.length; i++) {
-      const entry = stack[i];
-      if (!(entry instanceof HandlerFrame) || entry.onOp.local) continue;
-      let hidden = false;
-      for (let j = 0; j < masks.length; j++) {
-        const m = masks[j]!;
-        if (i >= m.handler.index && i < m.index) {
-          hidden = true;
-          break;
-        }
-      }
-      if (!hidden) frames.push(entry);
-    }
-    return frames;
+    return handlers;
   }
 
-  push(entry: Entry): void {
-    this.stack.push(entry);
-  }
-
-  spend(): boolean {
-    if (this.remaining <= 0) return false;
-    this.remaining--;
-    return true;
-  }
-
-  cancelTo(index: number, then: AnyKyoot, final = false): AnyKyoot {
-    const stack = this.stack;
-    while (stack.length > index) {
-      const entry = stack.pop()!;
-      if (typeof entry === "function" || entry instanceof KyootImpl) continue;
-      if (entry instanceof Unwind && entry.final && !final) {
-        // Cleanup failed or aborted into a handler outside it: finish the cancel instead.
-        final = true;
-        index = entry.index;
-        if (node(then)._tag !== "raise") then = entry.then;
-        continue;
-      }
-      if (entry.cancel === undefined) continue;
-      stack.push(new Unwind(index, then, final));
-      try {
-        const cleanup = entry.cancel(this);
-        if (cleanup !== undefined) return cleanup;
-      } catch (error) {
-        then = raise(error);
-      }
-      stack.pop();
-    }
-    return then;
-  }
-
-  private run(budget: number): Outcome {
-    this.remaining = budget;
+  /** Abandons everything above `index`, running the cleanup that takes, then goes on with `then`. */
+  unwind(index: number, then: AnyKyoot): AnyKyoot {
     while (true) {
-      if (!this.spend()) return "yielded";
+      while (this.stack.length > index) {
+        const frame = this.pop()!;
+        if (frame.cancel === undefined) continue;
+        this.stack.push(new UnwindFrame(index, then));
+        try {
+          const cleanup = frame.cancel(this);
+          if (cleanup !== undefined) return cleanup;
+        } catch (error) {
+          then = raise(error);
+        }
+        this.stack.pop();
+      }
+      if (!this.cancelled || this.isCleaningUp()) return then;
+      // Wherever this was heading, a cancelled program doesn't go on from there.
+      if (node(then).tag !== "raise") then = unit;
+      if (index === 0) return then;
+      index = 0;
+    }
+  }
+
+  private isCleaningUp(): boolean {
+    return this.stack.some((frame) => frame instanceof UnwindFrame);
+  }
+
+  private pop(): Frame | undefined {
+    const frame = this.stack.pop();
+    frame?.leave?.(this);
+    return frame;
+  }
+
+  private run(pastOp = false): Turn<A> {
+    while (true) {
       try {
         const n = node(this.current);
-        switch (n._tag) {
+        switch (n.tag) {
           case "pure": {
-            const next = this.deliver(n.a);
-            if (next === undefined) return "done";
-            this.current = next;
+            let frame = this.pop();
+            while (frame !== undefined && frame.value === undefined) frame = this.pop();
+            if (frame === undefined) return { outcome: "done", value: n.a as A };
+            this.current = frame.value!(n.a, this);
             break;
           }
-          case "map":
-            this.stack.push(n.b);
-            this.current = n.a;
+          case "raise":
+            throw n.a;
+          case "op": {
+            let h = this.scope;
+            while (h !== undefined && h.handlers[n.a] === undefined) h = h.outer;
+            if (h === undefined) return { outcome: "suspended", key: n.a, payload: n.b };
+            if (this.preempt && !pastOp && n.a !== FAIL) {
+              return { outcome: "preempted", key: n.a, payload: n.b };
+            }
+            const op = new OpFrame(h, this.stack.length, this.scope);
+            this.stack.push(op);
+            this.scope = h.outer;
+            this.current = given(h.handlers[n.a]!(n.b, op));
+            break;
+          }
+          case "gen":
+            this.stack.push(new GenFrame(n.a));
+            this.current = unit;
             break;
           case "flatMap":
-            this.stack.push(this.current as KyootImpl<unknown>);
+            this.stack.push(new ThenFrame(n.b));
             this.current = n.a;
             break;
-          case "gen":
-            this.current = new GenFrame(n.a()).value(undefined, this);
-            break;
-          case "op": {
-            if (this.preempt && !this.allowNextOp && n.c === 0) {
-              const seen = this.visibleHandlers(n.a)[0];
-              if (seen !== undefined && !seen.onOp.atomic) {
-                this.key = n.a;
-                this.payload = n.b;
-                this.allowNextOp = true;
-                return "preempt";
-              }
-            }
-            this.allowNextOp = false;
-            const next = this.perform(n.a, n.b, n.c);
-            if (next === undefined) {
-              this.key = n.a;
-              this.payload = n.b;
-              return "suspended";
-            }
-            this.current = next;
-            break;
-          }
-          case "handler": {
-            const frame = new HandlerFrame(n.b, n.c, this.stack.length, this.top(n.b));
-            (this.handlers ??= new Map()).set(n.b, frame);
-            this.stack.push(frame);
+          case "handler":
+            this.scope = new HandlerFrame(n.b, this.stack.length, this.scope);
+            this.stack.push(this.scope);
             this.current = n.a;
             break;
-          }
           case "catch":
             this.stack.push(new CatchFrame(n.b));
             this.current = n.a;
@@ -332,106 +292,40 @@ export class Machine {
             this.stack.push(new EnsureFrame(n.b));
             this.current = n.a;
             break;
-          case "resume":
-          case "resumeWith": {
-            const next = this.resumeAt(this.current);
-            if (next === undefined) return "done";
-            this.current = next;
+          case "resume": {
+            const op = n.a as OpFrame;
+            if (this.stack[op.index] !== op) {
+              throw new Error("resume used outside the operation it answers");
+            }
+            if (this.stack.length > op.index + 1) {
+              // The handler's own frames go first, and then this comes round again.
+              this.current = this.unwind(op.index + 1, this.current);
+            } else {
+              this.pop();
+              this.current = given(n.b);
+            }
             break;
           }
-          case "raise":
-            throw n.a;
           default:
             throw notAProgram(n);
         }
       } catch (error) {
         this.current = this.fail(error);
       }
-    }
-  }
-
-  private deliver(v: unknown): AnyKyoot | undefined {
-    const stack = this.stack;
-    while (true) {
-      const entry = stack.pop();
-      if (entry === undefined) {
-        this.value = v;
-
-        stack.length = 0;
-        this.handlers = undefined;
-        this.mask = undefined;
-        return undefined;
-      }
-      if (typeof entry === "function") {
-        v = entry(v);
-        continue;
-      }
-      if (entry instanceof KyootImpl) return given((entry.b as (a: unknown) => AnyKyoot)(v));
-      if (entry.value === undefined) continue;
-      const next = entry.value(v, this);
-      if (next !== undefined) return next;
+      pastOp = false;
     }
   }
 
   private fail(error: unknown): AnyKyoot {
-    const stack = this.stack;
-    while (stack.length > 0) {
-      const entry = stack.pop()!;
-      if (typeof entry === "function" || entry instanceof KyootImpl) continue;
-      if (entry.error === undefined) continue;
+    while (true) {
+      const frame = this.pop();
+      if (frame === undefined) throw error;
+      if (frame.error === undefined) continue;
       try {
-        const next = entry.error(error, this);
-        if (next !== undefined) return next;
+        return frame.error(error, this);
       } catch (next) {
         error = next;
       }
     }
-    throw error;
-  }
-
-  private top(key: PropertyKey): HandlerFrame | undefined {
-    const handlers = this.handlers;
-    if (handlers === undefined) return undefined;
-    const stack = this.stack;
-    const first = handlers.get(key);
-    let h = first;
-    while (h !== undefined && stack[h.index] !== h) h = h.prev;
-    if (h !== first) {
-      if (h === undefined) handlers.delete(key);
-      else handlers.set(key, h);
-    }
-    return h;
-  }
-
-  private perform(key: PropertyKey, payload: unknown, skip: number): AnyKyoot | undefined {
-    const h = this.visibleHandlers(key)[skip];
-    if (h === undefined) return undefined;
-    const stack = this.stack;
-    const mask = new Mask(h, stack.length, this.mask);
-    this.mask = mask;
-    stack.push(mask);
-    return given(h.onOp(payload, resumer(mask), skip + 1));
-  }
-
-  private resumeAt(k: AnyKyoot): AnyKyoot | undefined {
-    const n = node(k) as { _tag: "resume" | "resumeWith"; a: Mask; b: unknown };
-    const mask = n.a;
-    const stack = this.stack;
-    if (stack[mask.index] !== mask) throw new Error(STALE);
-    if (stack.length > mask.index + 1) return this.cancelTo(mask.index + 1, k);
-    stack.pop();
-    return n._tag === "resumeWith" ? given(n.b as AnyKyoot) : this.deliver(n.b);
   }
 }
-
-export const wrapHandlers = (
-  program: AnyKyoot,
-  inherited: ReadonlyArray<readonly [PropertyKey, OnOp]>,
-): AnyKyoot => {
-  let k = program;
-  for (let i = inherited.length - 1; i >= 0; i--) {
-    const [key, onOp] = inherited[i]!;
-    k = makeHandler(key, k, onOp);
-  }
-  return k;
-};

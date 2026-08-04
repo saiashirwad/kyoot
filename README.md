@@ -1,52 +1,79 @@
 # kyoot
 
-Typed algebraic effects for TypeScript, as a research prototype: one open effect row, discharged by handlers, interpreted by interchangeable drivers — synchronous, stepped, journaled, or simulated.
+Typed algebraic effects for TypeScript, as a research prototype. A program describes what it wants done. Handlers decide what that means, and a driver decides how it runs: straight through, one step at a time, from a journal, or on a simulated scheduler that looks for races.
 
-Performing an effect adds it to the program's type; handling it removes it. A program only runs once every effect is interpreted — running with a handler missing is a type error.
+Performing an effect adds it to the program's type, and handling it takes it out again. A program only runs once nothing is left, so a missing handler is a type error.
 
 ## Quick start
 
 ```ts
-import { effect, Fail, Kyoot } from "kyoot";
+import { effect, Fail, Kyoot, op } from "kyoot";
 
-const FindUserId = Symbol("db/user");
-const FindUser = effect<string, { name: string } | undefined>()(FindUserId, "db/user");
+const Users = effect("users", {
+  find: op<string, { name: string } | undefined>(),
+});
 
 const greet = (id: string) =>
   Kyoot.gen(function* () {
-    const user = yield* FindUser(id);
+    const user = yield* Users.find(id);
     if (!user) return yield* Fail.fail(`no user ${id}`);
     return `hello ${user.name}`;
   });
 
 const users = new Map([["1", { name: "ada" }]]);
 
-greet("1").pipe(
-  FindUser.handle((id) => users.get(id)),
-  Fail.run,
-  Kyoot.runSync,
-); // { ok: true, value: "hello ada" }
+greet("1").pipe(Users.handle({ find: (id) => users.get(id) }), Fail.run, Kyoot.runSync); // { ok: true, value: "hello ada" }
 ```
 
-Each effect is declared in two lines with a const-bound token: the token is the effect's identity at runtime and in its type, and the string is its display name (in traces, journals, and errors). Effects with the same display name but different tokens are different effects.
+## Effects
 
-Handlers can answer with plain return values. The same program can then be interpreted by any driver over the one machine: `Kyoot.runSync`, `Kyoot.step`, `Journal.step`, or `Sim.run` / `Sim.explore`.
+An effect is a named group of ops. `op<string, number>()` takes a string and answers with a number.
 
-## Stepping & journal
+```ts
+const Db = effect("db", {
+  get: op<string, number>(),
+  set: op<{ key: string; value: number }>(),
+});
+```
 
-`Kyoot.step` pauses at each unhandled effect so a host (UI, server, test harness) can answer it and resume the program directly. `Journal.step(program, journal)` from `kyoot/journal` records each answer so the program can be replayed deterministically across restarts.
+`handle` answers ops with a value, a program, or a generator. It works on the whole effect or on a single op, and the ops you leave out stay in the program's type.
 
-## Concurrency & simulation
+```ts
+program.pipe(
+  Db.get.handle((key) => cache.get(key) ?? Db.get(key)),
+  Db.handle({
+    get: (key) => db.get(key) ?? 0,
+    set: ({ key, value }) => {
+      db.set(key, value);
+    },
+  }),
+);
+```
 
-`Fiber.fork`, `join`, `all`, `race`, and `timeout`, plus `Clock.sleep`, are ordinary effects on the same machine. `kyoot/sim` runs a program and its ordinary handlers on a deterministic, seeded scheduler with virtual time: in the tickets example, two buyers race for the last ticket via `Fiber.all`, and `Sim.explore` searches seeds for an oversell, shrinking any failing schedule — `Sim.run` replays a schedule exactly.
+An op performed inside its own handler goes to the next handler out. That is how the cache above falls back on the database, and how handlers stack ([`layers.ts`](packages/kyoot/examples/layers.ts)).
 
-## Modules
+`control` also decides whether the program goes on: it gets `(payload, resume)`, and whatever it returns without resuming becomes the program's result.
 
-| Import          | What it provides                                                                                                                                                                                                                                                                                                                        |
-| --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `kyoot`         | `Kyoot` (`gen`, `succeed`, `sync`, `ensuring`, `catchDefect`, `defer`, `isKyoot`, `step`, `runSync`), `effect`, `Fail` (`fail`, `catchAll`, `catchTag`, `mapError`, `retry`, `run`, `orThrow`), `Fiber` (`fork`, `join`, `wait`, `interrupt`, `yieldNow`, `all`, `race`, `timeout`), `Clock` (`sleep`, `now`), `Random` (`next`, `int`) |
-| `kyoot/journal` | `step` — record/replay over a journal                                                                                                                                                                                                                                                                                                   |
-| `kyoot/sim`     | `run`, `explore` — deterministic scheduler, race search and shrink                                                                                                                                                                                                                                                                      |
+An op's name, such as `db/get`, is its identity. It is what shows up in traces, journals and errors. Declaring the same name with a different type is a type error.
+
+## Failures
+
+An op says how it can fail, as in `op<string, User, NotFound>()`, and its handlers can't fail in any other way. Whoever performs it can recover, and in a `.pipe` the type of the error is inferred:
+
+```ts
+Users.load(id).pipe(Fail.catchTag("NotFound", (error) => guest(error.id)));
+```
+
+Cleanup in a `finally` or in `Kyoot.ensuring` runs before the recovery does. An interrupt that arrives while `ensuring` is cleaning up waits for it. A `finally` that was reached normally gives no such guarantee, because a generator doesn't tell when it is inside one.
+
+## Drivers
+
+- **`Kyoot.runSync`** runs a program whose effects are all handled.
+- **`Kyoot.step`** stops at each op that is left, for a UI, a server or a test to answer. Checking `step.key` tells which op it is, and what it takes ([`step.ts`](packages/kyoot/examples/step.ts)).
+- **`Journal.step`**, from `kyoot/journal`, does the same and records the answers. Given a journal, it replays that first, so a program picks up where it was after a restart ([`journal.ts`](packages/kyoot/examples/journal.ts)).
+- **`Sim.run`** and **`Sim.explore`**, from `kyoot/sim`, run fibers on virtual time. The same seed gives the same run, and `explore` tries many, then shrinks a schedule that fails ([`tickets.ts`](packages/kyoot/examples/tickets.ts)).
+
+`Fiber`, `Clock` and `Random` are effects too. The simulator answers them. There is no live scheduler on this branch, so fibers only run there.
 
 ## Development
 
@@ -54,7 +81,7 @@ Requires Node 22.18+.
 
 ```sh
 pnpm install
-node packages/kyoot/examples/sim/tickets.ts
+node packages/kyoot/examples/tickets.ts
 pnpm check
 ```
 

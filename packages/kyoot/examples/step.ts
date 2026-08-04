@@ -1,4 +1,5 @@
-import { effect, Kyoot } from "../src/index.ts";
+// A checkout that asks for its next event. Whoever drives it decides where the events come from.
+import { effect, Kyoot, op } from "kyoot";
 
 type Event =
   | { readonly type: "add"; readonly sku: string }
@@ -6,14 +7,12 @@ type Event =
   | { readonly type: "paid" }
   | { readonly type: "cancel" };
 
-const RecvId = Symbol("recv");
-const Recv = effect<void, Event>()(RecvId, "recv");
-const recv = Recv();
+const Events = effect("events", { next: op<void, Event>() });
 
 const shopping = Kyoot.gen(function* () {
   const cart: string[] = [];
   while (true) {
-    const event = yield* recv;
+    const event = yield* Events.next();
     if (event.type === "add") cart.push(event.sku);
     if (event.type === "pay") return cart;
   }
@@ -21,16 +20,15 @@ const shopping = Kyoot.gen(function* () {
 
 const paying = (cart: readonly string[]) =>
   Kyoot.gen(function* () {
-    while ((yield* recv).type !== "paid");
+    while ((yield* Events.next()).type !== "paid");
     return `paid for ${cart.join(", ")}`;
   });
 
-const cancellable = Recv.control((_, resume) =>
-  Kyoot.gen(function* () {
-    const event = yield* recv;
-    return event.type === "cancel" ? "cancelled" : yield* resume(event);
-  }),
-);
+/** Gets every event first, so that no state has to know about cancelling. */
+const cancellable = Events.next.control(function* (_, resume) {
+  const event = yield* Events.next();
+  return event.type === "cancel" ? "cancelled" : yield* resume(event);
+});
 
 const checkout = (log: string[]) =>
   Kyoot.gen(function* () {
@@ -42,16 +40,19 @@ const checkout = (log: string[]) =>
   }).pipe(cancellable);
 
 export const drive = (events: Iterable<Event>, log: string[] = []) => {
-  let current = Kyoot.step(checkout(log));
+  let step = Kyoot.step(checkout(log));
   for (const event of events) {
-    if (current.done) break;
-    current = current.resume(event);
+    if (step.done) break;
+    step = step.resume(event);
   }
-  if (current.done) return current.value;
-  current.cancel();
+  if (step.done) return step.value;
+  step.cancel();
   return "abandoned";
 };
 
 if (import.meta.main) {
-  console.log(drive([{ type: "add", sku: "book" }, { type: "pay" }, { type: "paid" }]));
+  const add = { type: "add", sku: "book" } as const;
+  console.log(drive([add, { type: "pay" }, { type: "paid" }]));
+  console.log(drive([add, { type: "cancel" }]));
+  console.log(drive([add]));
 }

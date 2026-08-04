@@ -1,12 +1,6 @@
-import type { Row } from "../core.ts";
-import {
-  run,
-  showExit,
-  type FailOf,
-  type RunOptions,
-  type SimProgram,
-  type SimResult,
-} from "./scheduler.ts";
+import type { FailureOf, Row } from "../core.ts";
+import { showExit } from "./format.ts";
+import { run, type RunOptions, type SimProgram, type SimResult } from "./scheduler.ts";
 import type { Strategy } from "./strategy.ts";
 
 export type Check<A, E> = (result: SimResult<A, E>) => boolean | string;
@@ -67,24 +61,24 @@ const guided = (pins: Pins, used: Map<string, number>): Strategy => ({
 });
 
 type ShrinkOptions<A, S extends Row> = Omit<RunOptions, "seed" | "strategy"> & {
-  readonly check?: Check<A, FailOf<S>>;
+  readonly check?: Check<A, FailureOf<S>>;
 
   readonly maxRuns?: number;
 };
 
 export function shrink<A, S extends Row>(
   program: SimProgram<A, S>,
-  failing: SimResult<A, FailOf<S>>,
+  failing: SimResult<A, FailureOf<S>>,
   options: ShrinkOptions<A, S> = {},
-): Shrunk<A, FailOf<S>> {
+): Shrunk<A, FailureOf<S>> {
   const { maxRuns = 500, check } = options;
-  const cost = (r: SimResult<A, FailOf<S>>): Cost => ({
+  const cost = (r: SimResult<A, FailureOf<S>>): Cost => ({
     steps: r.steps,
     preemptions: r.preemptions,
   });
   const before = cost(failing);
   let runs = 0;
-  const tried = new Map<string, SimResult<A, FailOf<S>> | undefined>();
+  const tried = new Map<string, SimResult<A, FailureOf<S>> | undefined>();
 
   const attempt = (pins: Pins) => {
     const key = [...pins].join(";");
@@ -116,7 +110,7 @@ export function shrink<A, S extends Row>(
 
   let best = start.result;
   let pins = [...start.pins];
-  const better = (r: SimResult<A, FailOf<S>>) =>
+  const better = (r: SimResult<A, FailureOf<S>>) =>
     r.steps <= before.steps &&
     (r.preemptions < best.preemptions ||
       (r.preemptions === best.preemptions && r.steps <= best.steps));
@@ -182,10 +176,10 @@ export function explore<A, S extends Row>(
   program: SimProgram<A, S>,
   options: Omit<RunOptions, "seed"> & {
     readonly seeds: number | Iterable<number>;
-    readonly check?: Check<A, FailOf<S>>;
+    readonly check?: Check<A, FailureOf<S>>;
     readonly shrink?: boolean;
   },
-): Explored<A, FailOf<S>> {
+): Explored<A, FailureOf<S>> {
   const { seeds, check, shrink: doShrink = true } = options;
   const list = typeof seeds === "number" ? Array.from({ length: seeds }, (_, i) => i) : seeds;
   let runs = 0;

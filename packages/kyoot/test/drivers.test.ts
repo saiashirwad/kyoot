@@ -1,10 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { Clock, effect, Fail, Fiber, Kyoot, type Row } from "../src/index.ts";
+import { Clock, effect, Fail, Fiber, Kyoot, op, type Row } from "../src/index.ts";
 import * as Sim from "../src/sim/index.ts";
 
-const LookupId = Symbol("users/lookup");
-const Lookup = effect<string, number>()(LookupId, "users/lookup");
+const { lookup: Lookup } = effect("users", { lookup: op<string, number>() });
 const program = Kyoot.gen(function* () {
   const slow = yield* Fiber.fork(Lookup("slow"), { name: "slow" });
   const fast = yield* Fiber.timeout(1_000, Lookup("fast")).pipe(Fail.run);
@@ -23,32 +22,28 @@ test("drivers: the same program runs under Sim.run", () => {
 });
 
 test("handlers cross forks automatically, including nested forks", () => {
-  const NameId = Symbol("name");
-  const Name = effect<void, string>()(NameId, "name");
+  const { name: Name } = effect("test", { name: op<void, string>() });
   const child = Name().map((n) => `child sees ${n}`);
   const tree = Kyoot.gen(function* () {
     const f = yield* Fiber.fork(Fiber.fork(child).flatMap(Fiber.join));
     return [yield* Name(), yield* Fiber.join(f)];
   });
-  const named = <A, S extends Row>(k: Kyoot<A, S>) =>
-    k.pipe(Name.handle(() => Kyoot.succeed("kyoot")));
+  const named = <A, S extends Row>(k: Kyoot<A, S>) => k.pipe(Name.handle(() => "kyoot"));
   const r = Sim.run(tree.pipe(named), { seed: 0 });
   assert.ok(r.exit.ok);
   assert.deepEqual(r.exit.value, ["kyoot", "child sees kyoot"]);
 });
 
 test("sim: ordinary handlers answer any declared key across forks", () => {
-  const GetId = Symbol("db/get");
-  const Get = effect<string, number>()(GetId, "db/get");
-  const ModelId = Symbol("ai/model");
-  const Model = effect<string, string>()(ModelId, "ai/model");
+  const { get: Get } = effect("db", { get: op<string, number>() });
+  const { model: Model } = effect("ai", { model: op<string, string>() });
   const both = Kyoot.gen(function* () {
     const reply = yield* Fiber.fork(Model("hi"));
     return [yield* Get("a"), (yield* Fiber.join(reply)).length];
   });
   const r = Sim.run(
     both.pipe(
-      Get.handle((k) => Kyoot.succeed(k.length)),
+      Get.handle((k) => k.length),
       Model.handle(() => Clock.sleep(1_200).map(() => "hello")),
     ),
     { seed: 1 },
@@ -58,13 +53,12 @@ test("sim: ordinary handlers answer any declared key across forks", () => {
 });
 
 test("sim: an unhandled custom effect is a defect mentioning no handler", () => {
-  const MysteryId = Symbol("mystery");
-  const Mystery = effect<void, number>()(MysteryId, "mystery");
+  const { mystery: Mystery } = effect("test", { mystery: op<void, number>() });
   const r = Sim.run(Mystery() as Kyoot<number>, { seed: 0 });
   assert.ok(!r.exit.ok && r.exit.cause._tag === "Defect");
   assert.match(
     String((r.exit.cause as { defect: Error }).defect.message),
-    /no handler for effect 'mystery'/,
+    /no handler for effect 'test\/mystery'/,
   );
 });
 
@@ -74,7 +68,7 @@ test("sim: yieldNow lets another fiber run", () => {
     Kyoot.gen(function* () {
       for (let i = 0; i < 3; i++) {
         seen.push(`${name}${i}`);
-        yield* Fiber.yieldNow;
+        yield* Fiber.yieldNow();
       }
     });
   const program = Fiber.all([step("a"), step("b")]);
@@ -97,7 +91,9 @@ test("sim: interrupt waits for the target's finalizers, which may sleep", () => 
   const events: string[] = [];
   const program = Kyoot.gen(function* () {
     const f = yield* Fiber.fork(
-      Clock.sleep(60_000).pipe(Kyoot.ensuring(Clock.sleep(5).map(() => events.push("cleaned")))),
+      Clock.sleep(60_000).pipe(
+        Kyoot.ensuring(() => Clock.sleep(5).map(() => events.push("cleaned"))),
+      ),
     );
     yield* Clock.sleep(1);
     yield* Fiber.interrupt(f);

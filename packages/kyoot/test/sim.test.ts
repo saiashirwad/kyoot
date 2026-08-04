@@ -6,26 +6,25 @@ import {
   Fail,
   Fiber,
   Kyoot,
+  op,
   Random,
   Timeout,
   type Fiber as FiberRef,
   type Row,
+  type RowOf,
 } from "../src/index.ts";
 import * as Sim from "../src/sim/index.ts";
-import * as Tickets from "../examples/sim/tickets.ts";
+import * as Tickets from "../examples/tickets.ts";
 
-const NoteId = Symbol("io/note");
-const Note = effect<string, void>()(NoteId, "io/note");
+const { note: Note } = effect("io", { note: op<string>() });
 const withNotes = <A, S extends Row>(program: Kyoot<A, S>) =>
   Kyoot.defer(() => {
     const seen: string[] = [];
     return program
       .pipe(
-        Note.handle((s) =>
-          Kyoot.sync(() => {
-            seen.push(s);
-          }),
-        ),
+        Note.handle((s) => {
+          seen.push(s);
+        }),
       )
       .map((value) => ({ value, seen }));
   });
@@ -96,7 +95,7 @@ test("sim: two fibers joining each other are reported as a deadlock", () => {
 
 test("sim: a livelock stops at maxSteps", () => {
   const spin = Kyoot.gen(function* () {
-    while (true) yield* Fiber.yieldNow;
+    while (true) yield* Fiber.yieldNow();
   });
   const r = Sim.run(spin, { seed: 0, maxSteps: 50 });
   assert.deepEqual(r.exit, { ok: false, cause: { _tag: "StepLimit", steps: 51 } });
@@ -105,8 +104,8 @@ test("sim: a livelock stops at maxSteps", () => {
 test("sim: virtual time jumps to the next sleeper and now reads it", () => {
   const program = Kyoot.gen(function* () {
     const slow = yield* Fiber.fork(Clock.sleep(3_600_000).map(() => "slow"));
-    const fast = yield* Fiber.fork(Clock.sleep(1_000).flatMap(() => Clock.now));
-    return [yield* Fiber.join(fast), yield* Fiber.join(slow), yield* Clock.now];
+    const fast = yield* Fiber.fork(Clock.sleep(1_000).flatMap(() => Clock.now()));
+    return [yield* Fiber.join(fast), yield* Fiber.join(slow), yield* Clock.now()];
   });
   const r = Sim.run(program, { seed: 1 });
   assert.deepEqual(r.exit, { ok: true, value: [1_000, "slow", 3_600_000] });
@@ -148,10 +147,10 @@ test("sim: interrupting a fiber that waits on another runs its cleanup and drops
     Kyoot.gen(function* () {
       const slow = yield* Fiber.fork(Clock.sleep(50));
       const waiter = yield* Fiber.fork(
-        Fiber.join(slow).pipe(Kyoot.ensuring(Note("waiter cleaned up"))),
+        Fiber.join(slow).pipe(Kyoot.ensuring(() => Note("waiter cleaned up"))),
       );
       yield* Clock.sleep(1);
-      const bystander = yield* Fiber.fork(Fiber.yieldNow.flatMap(() => Note("bystander ran")));
+      const bystander = yield* Fiber.fork(Fiber.yieldNow().flatMap(() => Note("bystander ran")));
       yield* Fiber.interrupt(waiter);
       yield* Fiber.join(bystander);
     }),
@@ -191,7 +190,7 @@ test("sim: joining an interrupted fiber never returns, not even during cleanup",
 test("sim: a fiber interrupted while it interrupts another can still wait for that exit", () => {
   const exits: unknown[] = [];
   const program = Kyoot.gen(function* () {
-    const slow = yield* Fiber.fork(Clock.sleep(1_000).pipe(Kyoot.ensuring(Clock.sleep(100))));
+    const slow = yield* Fiber.fork(Clock.sleep(1_000).pipe(Kyoot.ensuring(() => Clock.sleep(100))));
     yield* Clock.sleep(1);
     const f = yield* Fiber.fork(
       Kyoot.gen(function* () {
@@ -210,7 +209,7 @@ test("sim: a fiber interrupted while it interrupts another can still wait for th
 });
 
 test("sim: an interrupted fiber stays interrupted when its cleanup fails", () => {
-  const flaky = Clock.sleep(1_000).pipe(Kyoot.ensuring(Fail.fail("cleanup failed")));
+  const flaky = Clock.sleep(1_000).pipe(Kyoot.ensuring(() => Fail.fail("cleanup failed")));
   const program = withNotes(
     Kyoot.gen(function* () {
       const f = yield* Fiber.fork(Fail.run(flaky).flatMap(() => Note("carried on")));
@@ -227,14 +226,82 @@ test("sim: an interrupted fiber stays interrupted when its cleanup fails", () =>
   });
 });
 
+test("sim: cleanup that is already running finishes before an interrupt", () => {
+  const release = function* () {
+    yield* Note("release");
+    yield* Clock.sleep(10);
+    yield* Note("released");
+  };
+  const done = Clock.sleep(5).pipe(Kyoot.ensuring(release));
+  const failed = Fail.fail("body").pipe(Kyoot.ensuring(release));
+  const handled = Kyoot.gen(function* () {
+    try {
+      yield* Fail.fail("body");
+    } finally {
+      yield* release();
+    }
+  }).pipe(Fail.run);
+  type Work = Kyoot<unknown, RowOf<typeof done> | RowOf<typeof failed>>;
+  const works: ReadonlyArray<Work> = [done, failed, handled];
+  for (const work of works) {
+    const program = Fiber.timeout(
+      8,
+      work.pipe(
+        Fail.run,
+        Kyoot.ensuring(() => Note("outer")),
+      ),
+    );
+    const r = Sim.run(withNotes(program.pipe(Fail.run)), { seed: 0 });
+    assert.ok(r.exit.ok);
+    const { value, seen } = r.exit.value;
+    assert.ok(!value.ok && value.cause._tag === "Fail" && value.cause.error instanceof Timeout);
+    assert.deepEqual(seen, ["release", "released", "outer"]);
+  }
+});
+
+test("sim: a fiber that is interrupted during cleanup doesn't go on after it", () => {
+  const program = withNotes(
+    Kyoot.gen(function* () {
+      const work = Kyoot.succeed(1).pipe(Kyoot.ensuring(() => Clock.sleep(10)));
+      const f = yield* Fiber.fork(work.flatMap(() => Note("carried on")));
+      yield* Clock.sleep(5);
+      yield* Fiber.interrupt(f);
+      return [yield* Fiber.wait(f), yield* Clock.now()];
+    }),
+  );
+  const r = Sim.run(program, { seed: 0 });
+  assert.ok(r.exit.ok);
+  const interrupted = { ok: false, cause: { _tag: "Interrupted" } };
+  assert.deepEqual(r.exit.value, { value: [interrupted, 10], seen: [] });
+});
+
+test("sim: an error in the cleanup of an interrupted fiber is how that fiber ends", () => {
+  const broken = new Error("cleanup broke");
+  const program = Kyoot.gen(function* () {
+    const f = yield* Fiber.fork(
+      Clock.sleep(100).pipe(
+        Kyoot.ensuring(() => {
+          throw broken;
+        }),
+      ),
+    );
+    yield* Clock.sleep(1);
+    yield* Fiber.interrupt(f);
+    return yield* Fiber.wait(f);
+  });
+  assert.deepEqual(Sim.run(program, { seed: 0 }).exit, {
+    ok: true,
+    value: { ok: false, cause: { _tag: "Defect", defect: broken } },
+  });
+});
+
 test("sim: a fiber whose cleanup fails or aborts ends the way Fail.run would end it", () => {
-  const StopId = Symbol("stop");
-  const Stop = effect<void, never>()(StopId, "stop");
+  const { stop: Stop } = effect("test", { stop: op<void, never>() });
   const failing = <S extends Row>(cleanup: Kyoot<unknown, S>) =>
-    Fail.fail("body").pipe(Kyoot.ensuring(cleanup));
+    Fail.fail("body").pipe(Kyoot.ensuring(() => cleanup));
   const twice = failing(Fail.fail("cleanup"));
   assert.deepEqual(Sim.run(twice, { seed: 0 }).exit, Kyoot.runSync(Fail.run(twice)));
-  const aborted = failing(Stop()).pipe(Stop.control(() => Kyoot.succeed("stopped")));
+  const aborted = failing(Stop()).pipe(Stop.control(() => "stopped"));
   assert.deepEqual(Sim.run(aborted, { seed: 0 }).exit, { ok: true, value: "stopped" });
 });
 
@@ -242,16 +309,14 @@ test("sim: the trace shows handled effects as they run, and only those that do",
   const program = (ran: string[]) =>
     Kyoot.gen(function* () {
       const f = yield* Fiber.fork(
-        worker("f", 2).pipe(Kyoot.ensuring(Note("cleanup").flatMap(() => Note("cleaned")))),
+        worker("f", 2).pipe(Kyoot.ensuring(() => Note("cleanup").flatMap(() => Note("cleaned")))),
       );
       yield* worker("main", 2);
       yield* Fiber.interrupt(f);
     }).pipe(
-      Note.handle((s) =>
-        Kyoot.sync(() => {
-          ran.push(s);
-        }),
-      ),
+      Note.handle((s) => {
+        ran.push(s);
+      }),
     );
   for (let seed = 0; seed < 100; seed++) {
     const ran: string[] = [];
@@ -266,7 +331,7 @@ test("sim: the trace shows handled effects as they run, and only those that do",
 
 test("sim: a sleep of NaN wakes at once instead of hanging the clock", () => {
   const r = Sim.run(
-    Clock.sleep(Number.NaN).flatMap(() => Clock.now),
+    Clock.sleep(Number.NaN).flatMap(() => Clock.now()),
     { seed: 0 },
   );
   assert.deepEqual(r.exit, { ok: true, value: 0 });
@@ -315,14 +380,14 @@ test("sim: when a fiber ends, its unfinished children are interrupted before it 
 test("sim: main ending interrupts everything it left running", () => {
   const seen: string[] = [];
   const program = Kyoot.gen(function* () {
-    yield* Fiber.fork(Clock.sleep(1_000_000).pipe(Kyoot.ensuring(Note("background stopped"))));
+    yield* Fiber.fork(
+      Clock.sleep(1_000_000).pipe(Kyoot.ensuring(() => Note("background stopped"))),
+    );
     return "main";
   }).pipe(
-    Note.handle((s) =>
-      Kyoot.sync(() => {
-        seen.push(s);
-      }),
-    ),
+    Note.handle((s) => {
+      seen.push(s);
+    }),
   );
   const r = Sim.run(program, { seed: 0 });
   assert.deepEqual(r.exit, { ok: true, value: "main" });
@@ -346,7 +411,7 @@ test("sim: join re-fails a child's failure and re-throws its defect", () => {
   const throwing = Kyoot.gen(function* () {
     const f = yield* Fiber.fork(
       Kyoot.gen(function* () {
-        yield* Fiber.yieldNow;
+        yield* Fiber.yieldNow();
         throw oops;
       }),
     );
@@ -361,7 +426,7 @@ test("sim: join re-fails a child's failure and re-throws its defect", () => {
 test("sim: timeout fails after the deadline in virtual time and interrupts the work", () => {
   const slow = Clock.sleep(3_600_000)
     .map(() => "late")
-    .pipe(Kyoot.ensuring(Note("work stopped")));
+    .pipe(Kyoot.ensuring(() => Note("work stopped")));
   const r = Sim.run(withNotes(Fail.run(Fiber.timeout(5_000, slow))), { seed: 0 });
   assert.ok(r.exit.ok);
   const inner = r.exit.value.value;
@@ -381,13 +446,12 @@ test("sim: timeout fails after the deadline in virtual time and interrupts the w
 });
 
 test("sim: ordinary handlers can sleep, fail, and draw seeded randomness", () => {
-  const FlakyId = Symbol("io/flaky");
-  const Flaky = effect<void, number, Fail.FailRow<string>>()(FlakyId, "io/flaky");
+  const { flaky: Flaky } = effect("io", { flaky: op<void, number, string>() });
   const program = Flaky(undefined).pipe(
-    Fail.catchAll((e: string) => Kyoot.succeed(e)),
+    Fail.catchAll((e: string) => e),
     Flaky.handle(() =>
       Kyoot.gen(function* () {
-        if ((yield* Random.next) < 0.5) return yield* Fail.fail("connection reset");
+        if ((yield* Random.next()) < 0.5) return yield* Fail.fail("connection reset");
         yield* Clock.sleep(250);
         return 42;
       }),
@@ -411,8 +475,7 @@ test("sim: the existing random effect is answered from the seed", () => {
 });
 
 test("sim: an effect no one answers is raised in the fiber that performed it", () => {
-  const MysteryId = Symbol("mystery");
-  const Mystery = effect<void, number>()(MysteryId, "mystery");
+  const { mystery: Mystery } = effect("test", { mystery: op<void, number>() });
   const r = Sim.run(Fiber.fork(Mystery() as Kyoot<number>).flatMap(Fiber.wait), {
     seed: 0,
   });
@@ -442,11 +505,9 @@ test("demo: explore finds the ticket oversell, replays it, and passes the fix", 
 // timeout, retried with backoff. Without an idempotency key a slow first
 // attempt can still land after the retry charged again.
 type ChargeRequest = { readonly order: string; readonly cents: number; readonly key?: string };
-const GatewayId = Symbol("gateway/charge");
-const Gateway = effect<ChargeRequest, { readonly status: 200 | 503 }>()(
-  GatewayId,
-  "gateway/charge",
-);
+const { charge: Gateway } = effect("gateway", {
+  charge: op<ChargeRequest, { readonly status: 200 | 503 }>(),
+});
 
 class GaveUp {
   readonly _tag = "GaveUp";
@@ -471,7 +532,7 @@ const withGateway = <A, S extends Row>(program: Kyoot<A, S>) =>
     const seen = new Set<string>();
     const handler = Gateway.handle((req) =>
       Kyoot.gen(function* () {
-        const roll = yield* Random.next;
+        const roll = yield* Random.next();
         if (roll < 0.3) {
           yield* Clock.sleep(200);
           return { status: 503 as const };
@@ -487,7 +548,7 @@ const withGateway = <A, S extends Row>(program: Kyoot<A, S>) =>
 
 const chargedOnce = (
   r: Sim.SimResult<
-    { readonly outcome: Fail.Result<unknown, unknown>; readonly charges: readonly string[] },
+    { readonly outcome: Fail.Exit<unknown, unknown>; readonly charges: readonly string[] },
     unknown
   >,
 ) => {
@@ -566,20 +627,13 @@ test("sim: bounded keeps one fiber running except at its preemption points", () 
 // Inline stale-cache demo (formerly examples/sim/rare.ts): a refresh reads the
 // config version, loads its data, then stores it in a cache that an update
 // can bump past and clear in between.
-const RareVersionId = Symbol("config/version");
-const RareVersion = effect<void, number>()(RareVersionId, "config/version");
-const RareBumpId = Symbol("config/bump");
-const RareBump = effect<void, number>()(RareBumpId, "config/bump");
-const RareLoadId = Symbol("config/load");
-const RareLoad = effect<number, string>()(RareLoadId, "config/load");
-const RareCacheGetId = Symbol("cache/get");
-const RareCacheGet = effect<void, string | undefined>()(RareCacheGetId, "cache/get");
-const RareCachePutId = Symbol("cache/put");
-const RareCachePut = effect<{ version: number; data: string }, void>()(RareCachePutId, "cache/put");
-const RareCacheClearId = Symbol("cache/clear");
-const RareCacheClear = effect<void, void>()(RareCacheClearId, "cache/clear");
-const RareAuditId = Symbol("audit");
-const RareAudit = effect<string, void>()(RareAuditId, "audit");
+const { version: RareVersion } = effect("config", { version: op<void, number>() });
+const { bump: RareBump } = effect("config", { bump: op<void, number>() });
+const { load: RareLoad } = effect("config", { load: op<number, string>() });
+const { get: RareCacheGet } = effect("cache", { get: op<void, string | undefined>() });
+const { put: RareCachePut } = effect("cache", { put: op<{ version: number; data: string }>() });
+const { clear: RareCacheClear } = effect("cache", { clear: op() });
+const { audit: RareAudit } = effect("test", { audit: op<string>() });
 
 const rareRefresh = Kyoot.gen(function* () {
   for (let i = 0; i < 30; i++) yield* RareAudit("refresh tick");
@@ -619,21 +673,17 @@ const rareWithStore = Kyoot.defer(() => {
   let cached: { version: number; data: string } | undefined;
   return rareProgram
     .pipe(
-      RareVersion.handle(() => Kyoot.succeed(version)),
-      RareBump.handle(() => Kyoot.succeed(++version)),
-      RareLoad.handle((v) => Kyoot.succeed(`config v${v}`)),
-      RareCacheGet.handle(() => Kyoot.succeed(cached?.data)),
-      RareCachePut.handle((entry) =>
-        Kyoot.sync(() => {
-          cached = entry;
-        }),
-      ),
-      RareCacheClear.handle(() =>
-        Kyoot.sync(() => {
-          cached = undefined;
-        }),
-      ),
-      RareAudit.handle(() => Kyoot.succeed(undefined)),
+      RareVersion.handle(() => version),
+      RareBump.handle(() => ++version),
+      RareLoad.handle((v) => `config v${v}`),
+      RareCacheGet.handle(() => cached?.data),
+      RareCachePut.handle((entry) => {
+        cached = entry;
+      }),
+      RareCacheClear.handle(() => {
+        cached = undefined;
+      }),
+      RareAudit.handle(() => undefined),
     )
     .map((): RareConfig => ({ version, cached }));
 });
@@ -674,10 +724,8 @@ test("sim: PCT finds a rare stale-cache bug that random scheduling mostly misses
   assert.ok(random * 3 <= pct, `random ${random} vs pct ${pct}`);
 });
 
-const ReadId = Symbol("io/counter.read");
-const Read = effect<void, number>()(ReadId, "io/counter.read");
-const WriteId = Symbol("io/counter.write");
-const Write = effect<number, void>()(WriteId, "io/counter.write");
+const { "counter.read": Read } = effect("io", { "counter.read": op<void, number>() });
+const { "counter.write": Write } = effect("io", { "counter.write": op<number>() });
 const increment = Kyoot.gen(function* () {
   for (let i = 0; i < 5; i++) yield* Note("noise");
   const v = yield* Read(undefined);
@@ -690,13 +738,11 @@ const lost = Kyoot.defer(() => {
   let value = 0;
   return Fiber.all([increment, increment, chatter])
     .pipe(
-      Read.handle(() => Kyoot.succeed(value)),
-      Write.handle((v) =>
-        Kyoot.sync(() => {
-          value = v;
-        }),
-      ),
-      Note.handle(() => Kyoot.succeed(undefined)),
+      Read.handle(() => value),
+      Write.handle((v) => {
+        value = v;
+      }),
+      Note.handle(() => undefined),
     )
     .map(() => value);
 });
@@ -769,7 +815,7 @@ test("shrink: a run that passes the check is returned unchanged", () => {
 
 test("shrink: a livelock keeps its length and loses the preemptions it doesn't need", () => {
   const spin = Kyoot.gen(function* () {
-    while (true) yield* Fiber.yieldNow;
+    while (true) yield* Fiber.yieldNow();
   });
   const found = Sim.explore(Fiber.all([spin, spin]), { seeds: 1, maxSteps: 50 });
   assert.ok(!found.ok && found.shrunk !== undefined);
@@ -809,8 +855,7 @@ class NotFound {
     this.key = key;
   }
 }
-const LookupId = Symbol("db/lookup");
-const Lookup = effect<string, number, Fail.FailRow<NotFound>>()(LookupId, "db/lookup");
+const { lookup: Lookup } = effect("db", { lookup: op<string, number, NotFound>() });
 const lookup = (key: string) =>
   Kyoot.gen(function* () {
     return yield* Lookup(key);
@@ -822,7 +867,7 @@ const lookupHandler = Lookup.handle((key) =>
       yield* Clock.sleep(5);
       return yield* Fail.fail(new NotFound(key));
     }
-    const now = yield* Clock.now;
+    const now = yield* Clock.now();
     return key.length + now;
   }),
 );
@@ -844,9 +889,7 @@ test("sim: a typed handler failure is catchable and reaches a joined fiber", () 
   const program = Kyoot.gen(function* () {
     const fiber = yield* Fiber.fork(lookup("missing"));
     const exit = yield* Fiber.wait(fiber);
-    const recovered = yield* lookup("missing").pipe(
-      Fail.catchAll((e: NotFound) => Kyoot.succeed(e.key.length)),
-    );
+    const recovered = yield* lookup("missing").pipe(Fail.catchAll((e: NotFound) => e.key.length));
     return [exit, recovered] as const;
   }).pipe(lookupHandler);
   const r = Sim.run(program, { seed: 2 });

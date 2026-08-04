@@ -1,43 +1,96 @@
-import {
-  nameOfKey,
-  registeredName,
-  type AnswerOf,
-  type AnyKyoot,
-  type AnyOp,
-  type Kyoot,
-  type NameOf,
-  type OnOp,
-  type PayloadOf,
-  type Row,
-  type TokenOf,
-} from "./core.ts";
-import { openSession, type Answer as SessionAnswer, type Session, type Turn } from "./session.ts";
+import type { AnyKyoot, Kyoot, Row } from "./core.ts";
+import { Machine, type Turn } from "./machine.ts";
 import { show, stringify } from "./show.ts";
-import { toStep, type Done } from "./step.ts";
+import { give, pending, type Answer, type AnyStep, type Step } from "./step.ts";
 
 /**
- * Entries are keyed by display name (via the token registry at record time).
- * Two effects sharing a display name are indistinguishable to the journal;
- * the `same` payload check is the guard against replaying into the wrong one.
+ * What a program asked for, and the answer it got.
  *
  * Arrays and plain objects are copied on the way in and out, so changing a payload or an answer
  * afterwards can't rewrite what was recorded. Errors in answers are stored as data, so they survive
  * JSON: a replayed one keeps its name, message, stack, cause and fields, but not its class.
  */
-export type Entry =
-  | {
-      readonly key: string;
-      readonly payload: unknown;
-      readonly kind: "resume";
-      readonly value: unknown;
+export type Entry = Answer & { readonly key: string; readonly payload: unknown };
+
+export interface Options {
+  /** Whether a program that asks for `now` asks for the same thing as the one that was recorded. */
+  readonly same?: (key: string, now: unknown, recorded: unknown) => boolean;
+}
+
+/** The program asked for something else than it did when the journal was written. */
+export class Diverged extends Error {
+  readonly index: number;
+  readonly recorded: Entry;
+  readonly actual: { readonly key: string; readonly payload: unknown } | { readonly done: true };
+
+  constructor(index: number, recorded: Entry, actual: Diverged["actual"]) {
+    const did = "done" in actual ? "finished" : `asked for '${actual.key}' ${show(actual.payload)}`;
+    super(
+      `journal entry ${index}: expected the program to ask for '${recorded.key}' ${show(recorded.payload)}, but it ${did}`,
+    );
+    this.name = "Diverged";
+    this.index = index;
+    this.recorded = recorded;
+    this.actual = actual;
+  }
+}
+
+const sameJson = (_key: string, now: unknown, recorded: unknown) => {
+  try {
+    return stringify(now) === stringify(recorded);
+  } catch {
+    return now === recorded;
+  }
+};
+
+/**
+ * Like `Kyoot.step`, but adds every answer to `journal`. A program that is started with a journal
+ * gets the answers in it first, and so ends up where the last one stopped.
+ */
+export function step<A, S extends Row>(
+  program: Kyoot<A, S>,
+  journal: Entry[] = [],
+  { same = sameJson }: Options = {},
+): Step<A, S> {
+  const machine = new Machine(program as AnyKyoot);
+  const next = (turn: Turn): AnyStep => {
+    if (turn.outcome === "done") return { done: true, value: turn.value };
+    // Copied now: the host holds the same payload, and may change it before it answers.
+    const asked = { key: turn.key, payload: copy(turn.payload) };
+    return pending(machine, turn, (answer) => {
+      journal.push({ ...asked, ...(copy(answer, errorToData) as Answer) });
+      return next(give(machine, answer));
+    });
+  };
+  return next(replay(machine, journal, same)) as Step<A, S>;
+}
+
+const replay = (
+  machine: Machine,
+  journal: ReadonlyArray<Entry>,
+  same: NonNullable<Options["same"]>,
+): Turn => {
+  try {
+    let turn = machine.go();
+    for (const [index, entry] of journal.entries()) {
+      if (turn.outcome === "done") throw new Diverged(index, entry, { done: true });
+      const { key, payload } = turn;
+      if (key !== entry.key || !same(key, payload, entry.payload)) {
+        throw new Diverged(index, entry, { key, payload });
+      }
+      turn = give(machine, copy(entry, dataToError) as Entry);
     }
-  | {
-      readonly key: string;
-      readonly payload: unknown;
-      readonly kind: "raise";
-      readonly error: unknown;
+    return turn;
+  } catch (error) {
+    // The caller never gets to see this program, so nobody else can run its cleanup.
+    try {
+      machine[Symbol.dispose]();
+    } catch (cleanup) {
+      if (error instanceof Error) error.cause ??= cleanup;
     }
-  | { readonly key: string; readonly payload: unknown; readonly kind: "cancel" };
+    throw error;
+  }
+};
 
 type Swap = (value: object, walk: (value: unknown) => unknown) => unknown;
 
@@ -116,173 +169,3 @@ const dataToError: Swap = (value, walk) => {
   define(value[ERROR], false);
   return error;
 };
-
-export interface Options {
-  readonly same?: (key: string, now: unknown, recorded: unknown) => boolean;
-}
-
-export class Diverged extends Error {
-  readonly index: number;
-  readonly recorded: Entry;
-
-  readonly actual:
-    | { readonly key: PropertyKey; readonly payload: unknown }
-    | { readonly done: true };
-
-  constructor(index: number, recorded: Entry, actual: Diverged["actual"]) {
-    const did =
-      "done" in actual
-        ? "finished"
-        : `asked for '${nameOfKey(actual.key)}' ${show(actual.payload)}`;
-    super(
-      `journal entry ${index}: expected the program to ask for '${recorded.key}' ${show(recorded.payload)}, but it ${did}`,
-    );
-    this.name = "Diverged";
-    this.index = index;
-    this.recorded = recorded;
-    this.actual = actual;
-  }
-}
-
-interface PendingAt<A, S extends Row, O extends AnyOp> extends Disposable {
-  readonly done: false;
-  readonly _id: TokenOf<O>;
-  readonly key: NameOf<O>;
-  readonly payload: PayloadOf<O>;
-  resume(value: AnswerOf<O>): JournalStep<A, S>;
-  raise(error: unknown): JournalStep<A, S>;
-
-  cancel(): JournalStep<undefined, S>;
-}
-
-export type JournalPending<A, S extends Row> = S extends unknown ? PendingAt<A, S, S> : never;
-
-export type JournalStep<A, S extends Row = never> = Done<A> | JournalPending<A, S>;
-
-type Same = (key: string, now: unknown, recorded: unknown) => boolean;
-
-class RecordingSession implements Session {
-  private current: Turn<unknown> | undefined;
-  private readonly inner: Session;
-  private readonly journal: Entry[];
-  private readonly same: Same;
-  private replayed = false;
-
-  constructor(inner: Session, journal: Entry[], same: Same) {
-    this.inner = inner;
-    this.journal = journal;
-    this.same = same;
-  }
-
-  get started(): boolean {
-    return this.inner.started;
-  }
-
-  get finished(): boolean {
-    return this.inner.finished;
-  }
-
-  start(): Turn<unknown> {
-    return this.replay();
-  }
-
-  replay(): Turn<unknown> {
-    if (this.replayed) throw new Error("session already started");
-    this.replayed = true;
-    let t = this.inner.start();
-    try {
-      for (let i = 0; i < this.journal.length; i++) {
-        const entry = this.journal[i]!;
-        if (
-          t.outcome !== "suspended" ||
-          (typeof t.key === "string" ? t.key : registeredName(t.key)) !== entry.key ||
-          !this.same(entry.key, t.payload, entry.payload)
-        ) {
-          throw new Diverged(
-            i,
-            entry,
-            t.outcome === "done" || t.outcome === "yielded"
-              ? { done: true }
-              : { key: t.key, payload: t.payload },
-          );
-        }
-        t = this.inner.turn(
-          entry.kind === "resume"
-            ? { kind: "resume", value: copy(entry.value, dataToError) }
-            : entry.kind === "raise"
-              ? { kind: "raise", error: copy(entry.error, dataToError) }
-              : { kind: "cancel" },
-        );
-      }
-    } catch (error) {
-      // The caller never gets this session, so nobody else can run the program's cleanup.
-      try {
-        this.inner[Symbol.dispose]();
-      } catch (cleanup) {
-        if (error instanceof Error) error.cause ??= cleanup;
-      }
-      throw error;
-    }
-    return this.pause(t);
-  }
-
-  private pause(t: Turn<unknown>): Turn<unknown> {
-    // Copied now: the host holds the same payload and may change it before it answers.
-    this.current = "payload" in t ? { ...t, payload: copy(t.payload) } : t;
-    return t;
-  }
-
-  turn(answer: SessionAnswer): Turn<unknown> {
-    if (answer.kind === "resumeWith") throw new TypeError("resumeWith can't be journaled");
-    const current = this.current;
-    let key: PropertyKey | undefined;
-    let payload: unknown;
-    if (current?.outcome === "suspended" || current?.outcome === "preempted") {
-      key = current.key;
-      payload = current.payload;
-    }
-    const name =
-      key === undefined ? undefined : typeof key === "string" ? key : registeredName(key);
-    if (name === undefined) {
-      throw new TypeError(
-        `effect '${key === undefined ? "" : nameOfKey(key)}' has no registered name, so it can't be journaled`,
-      );
-    }
-    if (answer.kind === "continue") throw new TypeError("continue can't be journaled");
-    const entry: Entry =
-      answer.kind === "resume"
-        ? { key: name, payload, kind: "resume", value: copy(answer.value, errorToData) }
-        : answer.kind === "raise"
-          ? { key: name, payload, kind: "raise", error: copy(answer.error, errorToData) }
-          : { key: name, payload, kind: "cancel" };
-    this.journal.push(entry);
-    return this.pause(this.inner.turn(answer));
-  }
-
-  handlers(): ReadonlyArray<readonly [PropertyKey, OnOp]> {
-    return this.inner.handlers();
-  }
-
-  [Symbol.dispose](): void {
-    this.inner[Symbol.dispose]();
-  }
-}
-
-export function step<A, S extends Row>(
-  program: Kyoot<A, S>,
-  journal: Entry[] = [],
-  options: Options = {},
-): JournalStep<A, S> {
-  const same: Same =
-    options.same ??
-    ((_key, a, b) => {
-      try {
-        return stringify(a) === stringify(b);
-      } catch {
-        return a === b;
-      }
-    });
-  const recording = new RecordingSession(openSession(program as AnyKyoot), journal, same);
-  const current = recording.replay();
-  return toStep(recording, current) as unknown as JournalStep<A, S>;
-}

@@ -30,23 +30,12 @@ test("the core entry point reaches only the slim top-level files and no package"
     "clock.ts",
     "core.ts",
     "fail.ts",
+    "fiber.ts",
     "index.ts",
-    "kernel.ts",
     "machine.ts",
     "random.ts",
-    "session.ts",
     "step.ts",
   ]);
-  assert.deepEqual(
-    files.filter(
-      (file) =>
-        file.startsWith("async/") ||
-        file.startsWith("effects/") ||
-        file.startsWith("sim/") ||
-        file === "journal.ts",
-    ),
-    [],
-  );
   assert.deepEqual(
     [...core.values()].flat().filter((s) => !s.startsWith(".")),
     [],

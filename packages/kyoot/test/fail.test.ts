@@ -1,50 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { Clock, effect, Fail, Kyoot } from "../src/index.ts";
-import type { Row } from "../src/index.ts";
+import { Clock, Fail, Kyoot, type Row } from "../src/index.ts";
+import { makeVar } from "./support.ts";
 
-// Local stand-in for the deleted Var module, built on effect().
-const makeVar = <V, const Id extends string = string>(id: Id) => {
-  const getId = Symbol(`var/${id}/get`);
-  const getFx = effect<void, V>()(getId, `var/${id}/get`);
-  const setId = Symbol(`var/${id}/set`);
-  const setFx = effect<V, void>()(setId, `var/${id}/set`);
-  const updateId = Symbol(`var/${id}/update`);
-  const updateFx = effect<(value: V) => V, void>()(updateId, `var/${id}/update`);
-  const run =
-    (initial: V) =>
-    <A, S extends Row>(
-      k: Kyoot<A, S>,
-    ): Kyoot<
-      readonly [A, V],
-      Exclude<
-        S,
-        | { readonly _id: { readonly _name: `var/${Id}/get` } }
-        | { readonly _id: { readonly _name: `var/${Id}/set` } }
-        | { readonly _id: { readonly _name: `var/${Id}/update` } }
-      >
-    > =>
-      Kyoot.gen(function* () {
-        let value = initial;
-        let scoped: Kyoot<A, any> = k as Kyoot<A, any>;
-        scoped = getFx.handle(() => Kyoot.succeed(value))(scoped) as Kyoot<A, any>;
-        scoped = setFx.handle((v) =>
-          Kyoot.sync(() => {
-            value = v;
-          }),
-        )(scoped) as Kyoot<A, any>;
-        scoped = updateFx.handle((f) =>
-          Kyoot.sync(() => {
-            value = f(value);
-          }),
-        )(scoped) as Kyoot<A, any>;
-        const a = yield* scoped;
-        return [a, value] as const;
-      }) as never;
-  return { get: getFx(), set: setFx, update: updateFx, run };
-};
-
-const Total = makeVar<number>("Total");
+const Total = makeVar<number>()("total");
 
 test("Fail.run: success becomes Result.ok", () => {
   const flag = false as boolean;
@@ -79,7 +38,7 @@ test("defects bypass Fail.catchAll", () => {
     .map(() => {
       throw boom;
     })
-    .pipe(Fail.catchAll(() => Kyoot.succeed("recovered")));
+    .pipe(Fail.catchAll(() => "recovered"));
   assert.throws(
     () => Kyoot.runSync(k),
     (e) => e === boom,
@@ -90,7 +49,7 @@ test("Fail.catchAll replaces a typed failure with a new computation", () => {
   const k = Kyoot.gen(function* () {
     yield* Fail.fail("bad");
     return "unreachable";
-  }).pipe(Fail.catchAll((e: string) => Kyoot.succeed(`caught ${e}`)));
+  }).pipe(Fail.catchAll((e: string) => `caught ${e}`));
   assert.equal(Kyoot.runSync(k), "caught bad");
 });
 
@@ -133,7 +92,7 @@ class Timeout {
 test("Fail.catchTag: handles one tag and re-fails the rest", () => {
   const prog = (e: NotFound | Timeout) =>
     Fail.fail(e).pipe(
-      Fail.catchTag("NotFound", () => Kyoot.succeed("recovered")),
+      Fail.catchTag("NotFound", () => "recovered"),
       Fail.run,
     );
   assert.deepEqual(Kyoot.runSync(prog(new NotFound())), { ok: true, value: "recovered" });
@@ -144,7 +103,7 @@ test("Fail.catchTag: handles one tag and re-fails the rest", () => {
 test("Fail.catchTag: passes on a failure that has no tag to read", () => {
   for (const error of [null, undefined, "text"]) {
     const k = Fail.fail(error).pipe(
-      Fail.catchTag("NotFound", () => Kyoot.succeed("recovered")),
+      Fail.catchTag("NotFound", () => "recovered"),
       Fail.run,
     );
     assert.deepEqual(Kyoot.runSync(k), { ok: false, cause: { _tag: "Fail", error } });
@@ -184,7 +143,7 @@ test("Fail.retry: a failed attempt is cleaned up before the next one starts", ()
 test("Fail.retry: stops at `times`, at a rejected failure, and at a defect", () => {
   const boom = new Error("boom");
   let calls = 0;
-  const failing = Kyoot.sync(() => calls++).flatMap(() => Fail.fail("busy"));
+  const failing = Kyoot.defer(() => calls++).flatMap(() => Fail.fail("busy"));
   const run = <S extends Row>(k: Kyoot<unknown, S>) => {
     calls = 0;
     const { value, slept } = Kyoot.runSync(k.pipe(Fail.run, withSleeps) as Kyoot<any>);
@@ -201,7 +160,7 @@ test("Fail.retry: stops at `times`, at a rejected failure, and at a defect", () 
     slept: [],
     calls: 1,
   });
-  const dying = Kyoot.sync(() => {
+  const dying = Kyoot.defer(() => {
     calls++;
     throw boom;
   });

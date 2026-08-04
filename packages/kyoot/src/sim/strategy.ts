@@ -1,10 +1,10 @@
-export type Chooser = (runnable: ReadonlyArray<number>, step: number) => number;
+/** Picks which of the runnable fibers gets a turn, given how many turns there have been. */
+export type Chooser = (runnable: ReadonlyArray<number>, turn: number) => number;
 
-export interface Strategy {
-  readonly name: string;
-  chooser(seed: number): Chooser;
-}
+/** Makes a chooser. The same seed makes one that chooses the same. */
+export type Strategy = (seed: number) => Chooser;
 
+/** Mulberry32. */
 export const prng = (seed: number) => {
   let s = seed | 0;
   return () => {
@@ -15,78 +15,63 @@ export const prng = (seed: number) => {
   };
 };
 
-const points = (r: () => number, count: number, steps: number) => {
-  const out = new Set<number>();
-  while (out.size < Math.min(count, steps)) out.add(Math.floor(r() * steps));
-  return [...out];
+/** `count` different turns out of the first `steps`. */
+const someTurns = (r: () => number, count: number, steps: number) => {
+  const turns = new Set<number>();
+  while (turns.size < Math.min(count, steps)) turns.add(Math.floor(r() * steps));
+  return turns;
 };
 
-export const random = (): Strategy => ({
-  name: "random",
-  chooser: (seed) => {
-    const r = prng(seed);
-    return (runnable) => Math.floor(r() * runnable.length);
-  },
-});
+/** Any runnable fiber, every turn. */
+export const random: Strategy = (seed) => {
+  const r = prng(seed);
+  return (runnable) => runnable[Math.floor(r() * runnable.length)]!;
+};
 
-export const pct = (
-  options: { readonly depth?: number; readonly steps?: number } = {},
-): Strategy => {
-  const { depth = 2, steps = 100 } = options;
-  return {
-    name: `pct(depth=${depth})`,
-    chooser: (seed) => {
-      const r = prng(seed ^ 0x9e3779b9);
-      const priority = new Map<number, number>();
-
-      const demote = new Map(points(r, depth - 1, steps).map((step, i) => [step, i]));
-      const best = (runnable: ReadonlyArray<number>) => {
-        let at = 0;
-        for (const [i, id] of runnable.entries()) {
-          if (!priority.has(id)) priority.set(id, depth + r());
-          if (priority.get(id)! > priority.get(runnable[at]!)!) at = i;
-        }
-        return at;
-      };
-      return (runnable, step) => {
-        let at = best(runnable);
-        const low = demote.get(step);
-        if (low !== undefined) {
-          priority.set(runnable[at]!, low);
-          at = best(runnable);
-        }
-        return at;
-      };
-    },
+/**
+ * Runs the fiber with the highest priority, and drops that to the lowest at `depth - 1` of the first
+ * `steps` turns. Finds bugs that take a few switches in the right places, which `random` rarely hits.
+ */
+export const pct =
+  ({
+    depth = 2,
+    steps = 100,
+  }: { readonly depth?: number; readonly steps?: number } = {}): Strategy =>
+  (seed) => {
+    const r = prng(seed ^ 0x9e3779b9);
+    const drops = [...someTurns(r, depth - 1, steps)];
+    const priority = new Map<number, number>();
+    const highest = (runnable: ReadonlyArray<number>) =>
+      runnable.reduce((a, b) => (priority.get(b)! > priority.get(a)! ? b : a));
+    return (runnable, turn) => {
+      for (const id of runnable) if (!priority.has(id)) priority.set(id, depth + r());
+      const drop = drops.indexOf(turn);
+      if (drop >= 0) priority.set(highest(runnable), drop);
+      return highest(runnable);
+    };
   };
-};
 
-export const bounded = (
-  options: { readonly preemptions?: number; readonly steps?: number } = {},
-): Strategy => {
-  const { preemptions = 2, steps = 100 } = options;
-  return {
-    name: `bounded(preemptions=${preemptions})`,
-    chooser: (seed) => {
-      const r = prng(seed ^ 0x85ebca6b);
-      const at = new Set(points(r, preemptions, steps));
-      let last = -1;
-      return (runnable, step) => {
-        const stay = runnable.indexOf(last);
-        let i: number;
-        if (stay >= 0 && !(at.has(step) && runnable.length > 1)) i = stay;
-        else {
-          i = Math.floor(r() * (runnable.length - (stay >= 0 ? 1 : 0)));
-          if (stay >= 0 && i >= stay) i++;
-        }
-        last = runnable[i]!;
-        return i;
-      };
-    },
+/** Lets a fiber go on for as long as it can, except at a few of the first `steps` turns. */
+export const bounded =
+  ({
+    preemptions = 2,
+    steps = 100,
+  }: { readonly preemptions?: number; readonly steps?: number } = {}): Strategy =>
+  (seed) => {
+    const r = prng(seed ^ 0x85ebca6b);
+    const switches = someTurns(r, preemptions, steps);
+    let last = -1;
+    return (runnable, turn) => {
+      const others = runnable.filter((id) => id !== last);
+      const stays = runnable.includes(last) && !(switches.has(turn) && others.length > 0);
+      if (!stays) last = others[Math.floor(r() * others.length)]!;
+      return last;
+    };
   };
-};
 
-export const replay = (choices: ReadonlyArray<number>): Strategy => ({
-  name: "replay",
-  chooser: () => (runnable, step) => (choices[step] ?? 0) % runnable.length,
-});
+/** Repeats a schedule. Where that no longer fits the program, the first runnable fiber goes. */
+export const replay =
+  (schedule: ReadonlyArray<number>): Strategy =>
+  () =>
+  (runnable, turn) =>
+    runnable.includes(schedule[turn]!) ? schedule[turn]! : runnable[0]!;

@@ -1,7 +1,7 @@
 import { Clock } from "./clock.ts";
+import type { OpsOf } from "./effect.ts";
 import {
   catchDefect,
-  FAIL,
   install,
   perform,
   succeed,
@@ -9,14 +9,16 @@ import {
   type AnyKyoot,
   type BodyRow,
   type BodyValue,
+  type Kyoot,
+} from "./program.ts";
+import {
+  FAIL,
   type FailOp,
   type FailRow,
   type FailureOf,
-  type Kyoot,
-  type OpsOf,
   type Row,
   type WithoutFail,
-} from "./core.ts";
+} from "./row.ts";
 
 export type Ok<A> = { readonly ok: true; readonly value: A };
 export type Err<Cause> = { readonly ok: false; readonly cause: Cause };

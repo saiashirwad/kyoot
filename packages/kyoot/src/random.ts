@@ -1,4 +1,4 @@
-import { effect, op } from "./core.ts";
+import { effect, op } from "./effect.ts";
 
 const ops = effect("random", {
   /** A number from 0 up to, but not including, 1. */

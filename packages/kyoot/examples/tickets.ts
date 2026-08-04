@@ -73,8 +73,8 @@ if (import.meta.main) {
   print("One after the other:", Sim.showExit(calm.exit));
 
   const found = Sim.explore(withStore(atTheSameTime), { seeds: 1_000, check: noOversell });
-  if (found.ok || found.shrunk === undefined) throw new Error("expected to find the oversell");
-  print(`At the same time: ${found.reason}`, Sim.format(found.shrunk.result.trace));
+  if (found.ok) throw new Error("expected to find the oversell");
+  print(`At the same time: ${found.reason}`, Sim.format(found.result.trace));
 
   const fixed = Sim.explore(withStore(atTheSameTimeSafely), { seeds: 1_000, check: noOversell });
   print("With compare-and-set:", fixed.ok ? `${fixed.runs} schedules pass` : fixed.reason);

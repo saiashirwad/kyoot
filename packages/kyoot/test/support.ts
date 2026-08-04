@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { effect, Kyoot, op, type Row } from "../src/index.ts";
+import { effect, Kyoot, op, type EffectOp, type Row } from "../src/index.ts";
 
 /** A step that is waiting for an answer. */
 export const pending = <T extends { readonly done: boolean }>(step: T) => {
@@ -39,17 +39,17 @@ export const makeVar =
     return { ...ops, run };
   };
 
-/** Answers a void op by collecting what it is sent. */
+/** Answers an op by collecting what it is sent. */
 export const collect =
-  <P>(handle: (answer: (payload: P) => void) => (k: Kyoot<any, any>) => Kyoot<any, any>) =>
-  <A>(k: Kyoot<A, any>): Kyoot<readonly [A, P[]]> =>
+  <Key extends string, P, E>(op: EffectOp<Key, P, void, E>) =>
+  <A, S extends Row>(k: Kyoot<A, S>) =>
     Kyoot.defer(() => {
       const seen: P[] = [];
-      const collecting = handle((payload) => {
+      const collecting = op.handle((payload) => {
         seen.push(payload);
       });
-      return collecting(k).map((result) => [result, seen]);
-    }) as never;
+      return k.pipe(collecting).map((result) => [result, seen] as const);
+    });
 
 const scope = effect("scope", {
   acquire: op<

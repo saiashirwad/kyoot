@@ -67,6 +67,11 @@ const plain = Kyoot.defer(() => 1);
 type _plain = Expect<Equal<typeof plain, Kyoot<number>>>;
 const _one: number = Kyoot.runSync(plain);
 
+const throwing = plain.flatMap(() => {
+  throw new Error();
+});
+type _throwing = Expect<Equal<typeof throwing, Kyoot<never>>>;
+
 const cleaned = plain.pipe(
   Kyoot.ensuring(() => Clock.sleep(1)),
   Kyoot.ensuring(() => {}),

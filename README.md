@@ -52,7 +52,7 @@ program.pipe(
 
 An op performed inside its own handler goes to the next handler out. That is how the cache above falls back on the database, and how handlers stack ([`layers.ts`](packages/kyoot/examples/layers.ts)).
 
-`control` also decides whether the program goes on: it gets `(payload, resume)`, and whatever it returns without resuming becomes the program's result.
+`control` also decides whether the program goes on: it gets `(payload, resume)`, and whatever it returns without resuming becomes the program's result. It has to resume an op of a fiber that was forked inside it, because it can't end one of those.
 
 An op's name, such as `db/get`, is its identity. It is what shows up in traces, journals and errors. Declaring the same name with a different type is a type error.
 
@@ -70,7 +70,7 @@ Cleanup in a `finally` or in `Kyoot.ensuring` runs before the recovery does. An 
 
 - **`Kyoot.runSync`** runs a program whose effects are all handled.
 - **`Kyoot.step`** stops at each op that is left, for a UI, a server or a test to answer. Checking `step.key` tells which op it is, and what it takes ([`step.ts`](packages/kyoot/examples/step.ts)).
-- **`Journal.step`**, from `kyoot/journal`, does the same and records the answers. Given a journal, it replays that first, so a program picks up where it was after a restart ([`journal.ts`](packages/kyoot/examples/journal.ts)).
+- **`Journal.step`**, from `kyoot/journal`, does the same and records the answers. Given a journal, it replays that first, so a program picks up where it was after a restart ([`journal.ts`](packages/kyoot/examples/journal.ts)). It throws `Journal.Diverged` if the program no longer does what was recorded.
 - **`Sim.run`** and **`Sim.explore`**, from `kyoot/sim`, run fibers on virtual time. The same seed gives the same run, and `explore` tries many, then shrinks a schedule that fails ([`tickets.ts`](packages/kyoot/examples/tickets.ts)).
 
 `Fiber`, `Clock` and `Random` are effects too. The simulator answers them. There is no live scheduler on this branch, so fibers only run there.

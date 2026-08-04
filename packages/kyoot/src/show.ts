@@ -14,10 +14,4 @@ export const stringify = (value: unknown): string | undefined => {
   });
 };
 
-export const show = (value: unknown): string => {
-  try {
-    return stringify(value) ?? String(value);
-  } catch {
-    return String(value);
-  }
-};
+export const show = (value: unknown): string => stringify(value) ?? String(value);

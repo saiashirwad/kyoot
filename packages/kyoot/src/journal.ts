@@ -1,7 +1,9 @@
-import type { AnyKyoot, Kyoot, Row } from "./core.ts";
+import type { AnyKyoot, Kyoot } from "./program.ts";
+import type { Row } from "./row.ts";
 import { Machine, type Turn } from "./machine.ts";
 import { show, stringify } from "./show.ts";
-import { give, pending, type Answer, type AnyStep, type Step } from "./step.ts";
+import { copyOf, fromData, toData } from "./snapshot.ts";
+import { give, giveUp, toStep, type Answer, type AnyStep, type Step } from "./step.ts";
 
 /**
  * What a program asked for, and the answer it got.
@@ -17,31 +19,25 @@ export interface Options {
   readonly same?: (key: string, now: unknown, recorded: unknown) => boolean;
 }
 
-/** The program asked for something else than it did when the journal was written. */
+/** The program did something else than it did when the journal was written. */
 export class Diverged extends Error {
+  override readonly name = "Diverged";
   readonly index: number;
-  readonly recorded: Entry;
-  readonly actual: { readonly key: string; readonly payload: unknown } | { readonly done: true };
 
-  constructor(index: number, recorded: Entry, actual: Diverged["actual"]) {
-    const did = "done" in actual ? "finished" : `asked for '${actual.key}' ${show(actual.payload)}`;
-    super(
-      `journal entry ${index}: expected the program to ask for '${recorded.key}' ${show(recorded.payload)}, but it ${did}`,
-    );
-    this.name = "Diverged";
+  constructor(index: number, recorded: Entry, turn: Turn) {
+    const did =
+      "key" in turn ? `asked for ${ask(turn)}` : turn.outcome === "done" ? "ended" : "threw";
+    super(`journal entry ${index} answers ${ask(recorded)}, but the program ${did}`);
     this.index = index;
-    this.recorded = recorded;
-    this.actual = actual;
+    if (turn.outcome === "threw") this.cause = turn.error;
   }
 }
 
-const sameJson = (_key: string, now: unknown, recorded: unknown) => {
-  try {
-    return stringify(now) === stringify(recorded);
-  } catch {
-    return now === recorded;
-  }
-};
+const ask = ({ key, payload }: { readonly key: string; readonly payload: unknown }) =>
+  payload === undefined ? `'${key}'` : `'${key}' ${show(payload)}`;
+
+const sameJson = (_key: string, now: unknown, recorded: unknown) =>
+  stringify(now) === stringify(recorded);
 
 /**
  * Like `Kyoot.step`, but adds every answer to `journal`. A program that is started with a journal
@@ -54,11 +50,10 @@ export function step<A, S extends Row>(
 ): Step<A, S> {
   const machine = new Machine(program as AnyKyoot);
   const next = (turn: Turn): AnyStep => {
-    if (turn.outcome === "done") return { done: true, value: turn.value };
     // Copied now: the host holds the same payload, and may change it before it answers.
-    const asked = { key: turn.key, payload: copy(turn.payload) };
-    return pending(machine, turn, (answer) => {
-      journal.push({ ...asked, ...(copy(answer, errorToData) as Answer) });
+    const asked = "payload" in turn && { key: turn.key, payload: copyOf(turn.payload) };
+    return toStep(machine, turn, (answer) => {
+      journal.push({ ...asked, ...(toData(answer) as object) } as Entry);
       return next(give(machine, answer));
     });
   };
@@ -73,99 +68,14 @@ const replay = (
   try {
     let turn = machine.go();
     for (const [index, entry] of journal.entries()) {
-      if (turn.outcome === "done") throw new Diverged(index, entry, { done: true });
-      const { key, payload } = turn;
-      if (key !== entry.key || !same(key, payload, entry.payload)) {
-        throw new Diverged(index, entry, { key, payload });
-      }
-      turn = give(machine, copy(entry, dataToError) as Entry);
+      const asksTheSame =
+        "key" in turn && turn.key === entry.key && same(entry.key, turn.payload, entry.payload);
+      if (!asksTheSame) throw new Diverged(index, entry, turn);
+      turn = give(machine, fromData(entry) as Entry);
     }
     return turn;
   } catch (error) {
-    // The caller never gets to see this program, so nobody else can run its cleanup.
-    try {
-      machine[Symbol.dispose]();
-    } catch (cleanup) {
-      if (error instanceof Error) error.cause ??= cleanup;
-    }
-    throw error;
+    // The caller never gets to see this program, so nobody else can close it.
+    return giveUp(machine, error);
   }
-};
-
-type Swap = (value: object, walk: (value: unknown) => unknown) => unknown;
-
-const isPlain = (value: object) => {
-  const proto = Object.getPrototypeOf(value);
-  return proto === null || proto === Object.prototype;
-};
-
-/** Copies arrays and plain objects. Anything else stays the same object unless `swap` replaces it. */
-const copy = (value: unknown, swap: Swap = (v) => v): unknown => {
-  const seen = new Map<unknown, unknown>();
-  const walk = (v: unknown): unknown => {
-    if (typeof v !== "object" || v === null) return v;
-    if (seen.has(v)) return seen.get(v);
-    seen.set(v, "[Circular]");
-    const swapped = swap(v, walk);
-    if (swapped !== v || !(Array.isArray(v) || isPlain(v))) {
-      seen.set(v, swapped);
-      return swapped;
-    }
-    const out: any = Array.isArray(v) ? [...v] : { ...v };
-    seen.set(v, out);
-    for (const key of Object.keys(out)) out[key] = walk(out[key]);
-    return out;
-  };
-  return walk(value);
-};
-
-const ERROR = "kyoot/error";
-
-/** An Error as data. `fields` are the properties JSON.stringify would show, `ERROR` the rest. */
-interface ErrorData {
-  readonly [ERROR]: object;
-  readonly fields: object;
-}
-
-const isErrorData = (value: object): value is ErrorData => ERROR in value && "fields" in value;
-
-const storable = (value: unknown) => {
-  try {
-    JSON.stringify(value);
-    return true;
-  } catch {
-    return false;
-  }
-};
-
-const errorToData: Swap = (value, walk) => {
-  if (!(value instanceof Error)) return value;
-  const error = value as Error & { readonly [key: string]: unknown };
-  // One field JSON can't hold, such as a socket, must not make the whole journal unsaveable.
-  const keep = (entries: ReadonlyArray<readonly [string, unknown]>) =>
-    Object.fromEntries(
-      entries.map(([key, v]) => [key, walk(v)] as const).filter(([, v]) => storable(v)),
-    );
-  const fields = Object.entries(
-    Object(typeof error.toJSON === "function" ? error.toJSON() : error) as object,
-  );
-  const hidden = ["name", "message", "stack", "cause", "errors"].filter(
-    (key) => key in error && !fields.some(([field]) => field === key),
-  );
-  return { [ERROR]: keep(hidden.map((key) => [key, error[key]])), fields: keep(fields) };
-};
-
-const dataToError: Swap = (value, walk) => {
-  if (!isErrorData(value)) return value;
-  const error = new Error();
-  delete error.stack;
-  const define = (from: object, enumerable: boolean) => {
-    for (const [key, v] of Object.entries(from)) {
-      const property = { value: walk(v), enumerable, writable: true, configurable: true };
-      Object.defineProperty(error, key, property);
-    }
-  };
-  define(value.fields, true);
-  define(value[ERROR], false);
-  return error;
 };

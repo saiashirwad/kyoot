@@ -1,108 +1,121 @@
+// A program can't tell which driver runs it. So here are random programs, each run by all of them.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { Clock, effect, Fail, Fiber, Kyoot, op, type Row } from "../src/index.ts";
+import { Clock, effect, Fail, Kyoot, op, type OpsOf, type Step } from "../src/index.ts";
+import * as Journal from "../src/journal.ts";
 import * as Sim from "../src/sim/index.ts";
+import { prng } from "../src/sim/strategy.ts";
 
-const { lookup: Lookup } = effect("users", { lookup: op<string, number>() });
-const program = Kyoot.gen(function* () {
-  const slow = yield* Fiber.fork(Lookup("slow"), { name: "slow" });
-  const fast = yield* Fiber.timeout(1_000, Lookup("fast")).pipe(Fail.run);
-  yield* Clock.sleep(5);
-  const late = yield* Fiber.timeout(1, Fiber.join(slow)).pipe(Fail.run);
-  return [fast.ok && fast.value, !late.ok && late.cause._tag === "Fail" && late.cause.error._tag];
-});
+const Host = effect("host", { ask: op<number, number, string>(), stop: op<number, never>() });
 
-test("drivers: the same program runs under Sim.run", () => {
-  const simLookup = Lookup.handle((name) =>
-    name === "slow" ? Clock.sleep(60_000).map(() => 1) : Kyoot.succeed(2),
-  );
-  const simulated = Sim.run(program.pipe(simLookup), { seed: 0 });
-  assert.deepEqual(simulated.exit, { ok: true, value: [2, "Timeout"] });
-  assert.equal(simulated.now, 6);
-});
+/** What the host makes of a question: mostly an answer, sometimes a failure. */
+const reply = (question: number) =>
+  question % 5 === 0
+    ? { fail: `no ${question}`, resume: 0 }
+    : { fail: undefined, resume: question * 2 };
 
-test("handlers cross forks automatically, including nested forks", () => {
-  const { name: Name } = effect("test", { name: op<void, string>() });
-  const child = Name().map((n) => `child sees ${n}`);
-  const tree = Kyoot.gen(function* () {
-    const f = yield* Fiber.fork(Fiber.fork(child).flatMap(Fiber.join));
-    return [yield* Name(), yield* Fiber.join(f)];
+type AnyProgram = Kyoot<any, any>;
+
+/** A random program that notes what it does in `log`. */
+const randomProgram = (random: () => number, log: string[]): AnyProgram => {
+  let id = 0;
+  const note = (what: string) => void log.push(what);
+  const pick = <T>(items: ReadonlyArray<T>): T => items[Math.floor(random() * items.length)]!;
+
+  const build = (depth: number): AnyProgram => {
+    const n = ++id;
+    if (depth === 0) {
+      return pick<() => AnyProgram>([
+        () => Kyoot.defer(() => (note(`did ${n}`), n)),
+        () => Fail.fail(`failed ${n}`),
+        () =>
+          Kyoot.defer(() => {
+            throw `threw ${n}`;
+          }),
+        () => Host.ask(n).map((answer) => (note(`${n} got ${answer}`), answer)),
+        () => Host.stop(n),
+      ])();
+    }
+    const [a, b] = [build(depth - 1), build(depth - 1)];
+    return pick<() => AnyProgram>([
+      () => a.flatMap(() => b),
+      () => a.pipe(Kyoot.ensuring(() => (note(`ensuring ${n}`), b))),
+      () => a.pipe(Kyoot.catchDefect((defect) => (note(`${defect} caught`), b))),
+      () => a.pipe(Fail.catchAll((error) => (note(`${error} caught`), b))),
+      () => Fail.run(a).flatMap((exit) => (note(`${n} ok: ${exit.ok}`), b)),
+      () =>
+        a.pipe(
+          Fail.retry({ times: 1 }),
+          Clock.sleep.handle(() => note(`again ${n}`)),
+        ),
+      () =>
+        a.pipe(Host.ask.handle((question) => (note(`passing ${question}`), Host.ask(question)))),
+      () => a.pipe(Host.stop.control((reason) => (note(`stopped by ${reason}`), b))),
+      () =>
+        Kyoot.gen(function* () {
+          try {
+            return yield* a;
+          } catch (error) {
+            note(`${error} caught in ${n}`);
+          } finally {
+            note(`finally ${n}`);
+            yield* b;
+          }
+        }),
+    ])();
+  };
+  return build(1 + Math.floor(random() * 4));
+};
+
+type Asks = OpsOf<typeof Host.ask>;
+
+/** The same program every time it is run. It ends with its exit and its log. */
+const programOf = (seed: number): Kyoot<unknown, Asks> =>
+  Kyoot.defer(() => {
+    const log: string[] = [];
+    return randomProgram(prng(seed), log)
+      .pipe(
+        Host.stop.control((reason) => `stopped by ${reason}`),
+        Fail.run,
+      )
+      .map((exit) => ({ exit, log }));
   });
-  const named = <A, S extends Row>(k: Kyoot<A, S>) => k.pipe(Name.handle(() => "kyoot"));
-  const r = Sim.run(tree.pipe(named), { seed: 0 });
-  assert.ok(r.exit.ok);
-  assert.deepEqual(r.exit.value, ["kyoot", "child sees kyoot"]);
-});
 
-test("sim: ordinary handlers answer any declared key across forks", () => {
-  const { get: Get } = effect("db", { get: op<string, number>() });
-  const { model: Model } = effect("ai", { model: op<string, string>() });
-  const both = Kyoot.gen(function* () {
-    const reply = yield* Fiber.fork(Model("hi"));
-    return [yield* Get("a"), (yield* Fiber.join(reply)).length];
-  });
-  const r = Sim.run(
-    both.pipe(
-      Get.handle((k) => k.length),
-      Model.handle(() => Clock.sleep(1_200).map(() => "hello")),
-    ),
-    { seed: 1 },
+const answered = (program: Kyoot<unknown, Asks>) =>
+  program.pipe(
+    Host.ask.handle((question) => {
+      const { fail, resume } = reply(question);
+      return fail === undefined ? resume : Fail.fail(fail);
+    }),
   );
-  assert.deepEqual(r.exit, { ok: true, value: [1, 5] });
-  assert.equal(r.now, 1_200);
-});
 
-test("sim: an unhandled custom effect is a defect mentioning no handler", () => {
-  const { mystery: Mystery } = effect("test", { mystery: op<void, number>() });
-  const r = Sim.run(Mystery() as Kyoot<number>, { seed: 0 });
-  assert.ok(!r.exit.ok && r.exit.cause._tag === "Defect");
-  assert.match(
-    String((r.exit.cause as { defect: Error }).defect.message),
-    /no handler for effect 'test\/mystery'/,
-  );
-});
+/** Answers a program step by step. After each answer, `restart` may give another step to go on with. */
+const drive = (step: Step<unknown, Asks>, restart = (step: Step<unknown, Asks>) => step) => {
+  while (!step.done) {
+    const { fail, resume } = reply(step.payload);
+    step = restart(fail === undefined ? step.resume(resume) : step.fail(fail));
+  }
+  return step.value;
+};
 
-test("sim: yieldNow lets another fiber run", () => {
-  const seen: string[] = [];
-  const step = (name: string) =>
-    Kyoot.gen(function* () {
-      for (let i = 0; i < 3; i++) {
-        seen.push(`${name}${i}`);
-        yield* Fiber.yieldNow();
-      }
+test("a random program does the same under every driver", () => {
+  const seen = new Set<string>();
+  for (let seed = 0; seed < 2_000; seed++) {
+    const program = programOf(seed);
+    const expected = Kyoot.runSync(answered(program));
+    seen.add(JSON.stringify(expected));
+
+    assert.deepEqual(drive(Kyoot.step(program)), expected, `step, seed ${seed}`);
+
+    const simulated = Sim.run(answered(program), { seed }).exit;
+    assert.deepEqual(simulated, { ok: true, value: expected }, `simulated, seed ${seed}`);
+
+    let journal: Journal.Entry[] = [];
+    const restarted = drive(Journal.step(program, journal), () => {
+      journal = JSON.parse(JSON.stringify(journal));
+      return Journal.step(program, journal);
     });
-  const program = Fiber.all([step("a"), step("b")]);
-  const r = Sim.run(program, { seed: 1 });
-  assert.ok(r.exit.ok);
-  assert.equal(seen.length, 6);
-  assert.deepEqual(
-    seen.filter((s) => s.startsWith("a")),
-    ["a0", "a1", "a2"],
-  );
-  assert.deepEqual(
-    seen.filter((s) => s.startsWith("b")),
-    ["b0", "b1", "b2"],
-  );
-  // Yielding hands the fiber over: the two sequences interleave.
-  assert.ok(seen.some((s, i) => i > 0 && s[0] !== seen[i - 1]![0]));
-});
-
-test("sim: interrupt waits for the target's finalizers, which may sleep", () => {
-  const events: string[] = [];
-  const program = Kyoot.gen(function* () {
-    const f = yield* Fiber.fork(
-      Clock.sleep(60_000).pipe(
-        Kyoot.ensuring(() => Clock.sleep(5).map(() => events.push("cleaned"))),
-      ),
-    );
-    yield* Clock.sleep(1);
-    yield* Fiber.interrupt(f);
-    events.push("interrupted");
-    return yield* Fiber.wait(f);
-  });
-  const r = Sim.run(program, { seed: 0 });
-  assert.ok(r.exit.ok);
-  assert.ok(!r.exit.value.ok && r.exit.value.cause._tag === "Interrupted");
-  assert.deepEqual(events, ["cleaned", "interrupted"]);
-  assert.equal(r.now, 6);
+    assert.deepEqual(restarted, expected, `restarted after every answer, seed ${seed}`);
+  }
+  assert.ok(seen.size > 500, `only ${seen.size} different outcomes`);
 });

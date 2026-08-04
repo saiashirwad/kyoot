@@ -1,5 +1,5 @@
-export { explore, shrink, showShrink } from "./explore.ts";
-export type { Check, Cost, Explored, Shrunk } from "./explore.ts";
+export { explore, shrink } from "./explore.ts";
+export type { Check, Explored } from "./explore.ts";
 export { format, showExit } from "./format.ts";
 export { run } from "./scheduler.ts";
 export type {

@@ -1,14 +1,5 @@
-import {
-  FAIL,
-  perform,
-  raise,
-  succeed,
-  type AnyKyoot,
-  type Kyoot,
-  type Only,
-  type Op,
-  type Row,
-} from "./core.ts";
+import { perform, raise, succeed, type AnyKyoot, type Kyoot } from "./program.ts";
+import { FAIL, type Only, type Op, type Row } from "./row.ts";
 import { Machine, type Turn } from "./machine.ts";
 
 export interface Done<A> {
@@ -60,12 +51,15 @@ export const give = (machine: Machine, answer: Answer): Turn => {
   }
 };
 
-/** An op that a machine is suspended at, for a host to answer once. */
-export const pending = (
+/** Hands a machine that stopped to its host, who may answer once. */
+export const toStep = (
   machine: Machine,
-  { key, payload }: Exclude<Turn, { readonly outcome: "done" }>,
+  turn: Turn,
   answer: (answer: Answer) => AnyStep,
 ): AnyStep => {
+  if (turn.outcome === "done") return { done: true, value: turn.value };
+  if (turn.outcome === "threw") throw turn.error;
+  const { key, payload } = turn;
   let used = false;
   const once = (a: Answer): any => {
     if (used) throw new Error("step already used");
@@ -88,13 +82,21 @@ export const pending = (
   };
 };
 
+/** Closes a program that can't go on because of `error`, and throws that. */
+export const giveUp = (machine: Machine, error: unknown): never => {
+  try {
+    machine[Symbol.dispose]();
+  } catch (cleanup) {
+    if (error instanceof Error) error.cause ??= cleanup;
+  }
+  throw error;
+};
+
 /** Runs a program up to the first op it leaves unhandled, for the caller to answer. */
 export function step<A, S extends Row>(program: Kyoot<A, S>): Step<A, S> {
   const machine = new Machine(program as AnyKyoot);
   const next = (turn: Turn): AnyStep =>
-    turn.outcome === "done"
-      ? { done: true, value: turn.value }
-      : pending(machine, turn, (answer) => next(give(machine, answer)));
+    toStep(machine, turn, (answer) => next(give(machine, answer)));
   return next(machine.go()) as Step<A, S>;
 }
 
@@ -103,11 +105,6 @@ export function runSync<A, S extends Row>(program: Kyoot<A, S> & Only<S>): A {
   const machine = new Machine<A>(program);
   const turn = machine.go();
   if (turn.outcome === "done") return turn.value;
-  const error = new Error(`runSync encountered unhandled effect '${turn.key}'`);
-  try {
-    machine[Symbol.dispose]();
-  } catch (cause) {
-    error.cause = cause;
-  }
-  throw error;
+  if (turn.outcome === "threw") throw turn.error;
+  return giveUp(machine, new Error(`runSync encountered unhandled effect '${turn.key}'`));
 }

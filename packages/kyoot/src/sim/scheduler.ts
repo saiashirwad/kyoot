@@ -1,23 +1,25 @@
 import type { Clock } from "../clock.ts";
-import {
-  install,
-  raise,
-  succeed,
-  type AnyKyoot,
-  type FailOp,
-  type FailureOf,
-  type Kyoot,
-  type Only,
-  type OpsOf,
-  type Row,
-} from "../core.ts";
+import type { OpsOf } from "../effect.ts";
 import * as Fail from "../fail.ts";
 import type { Exit, Interrupted } from "../fail.ts";
-import type { Fiber, FiberOps } from "../fiber.ts";
+import type { Fiber, FiberExit, FiberOps } from "../fiber.ts";
 import { Machine, type Turn } from "../machine.ts";
+import { install, raise, succeed, type AnyKyoot, type Kyoot } from "../program.ts";
 import type { Random } from "../random.ts";
+import type { FailOp, FailureOf, Only, Row } from "../row.ts";
 import { show, showExit, showTime } from "./format.ts";
 import { prng, random, type Strategy } from "./strategy.ts";
+
+/** What the simulator answers itself. A program has to handle everything else. */
+export type SimOps = OpsOf<typeof FiberOps> | OpsOf<typeof Clock> | OpsOf<typeof Random>;
+
+export type SimProgram<A, S extends Row> = Kyoot<A, S> & Only<S, SimOps | FailOp<unknown>>;
+
+export interface RunOptions {
+  readonly seed: number;
+  readonly strategy?: Strategy;
+  readonly maxSteps?: number;
+}
 
 export type Stuck =
   | { readonly _tag: "Deadlock"; readonly blocked: ReadonlyArray<string> }
@@ -31,141 +33,126 @@ export interface TraceEvent {
   readonly what: string;
 }
 
-/** What the simulator answers itself. A program has to handle everything else. */
-export type SimOps = OpsOf<typeof FiberOps> | OpsOf<typeof Clock> | OpsOf<typeof Random>;
-
-export type SimProgram<A, S extends Row> = Kyoot<A, S> & Only<S, SimOps | FailOp<unknown>>;
-
-export interface RunOptions {
-  readonly seed: number;
-  readonly strategy?: Strategy;
-  readonly maxSteps?: number;
-}
-
 export interface SimResult<A, E> {
   readonly seed: number;
-  readonly strategy: string;
-  /** Which of the runnable fibers got each turn, by position. `Sim.replay` takes these. */
-  readonly choices: ReadonlyArray<number>;
-  /** The same, by the id of the fiber. */
+  /** Which fiber got each turn, by id. `Sim.replay` takes this. */
   readonly schedule: ReadonlyArray<number>;
   /** How often another fiber got the turn although the last one could have gone on. */
   readonly preemptions: number;
   readonly exit: SimExit<A, E>;
   readonly trace: ReadonlyArray<TraceEvent>;
+  /** The time at the end. */
   readonly now: number;
-  readonly steps: number;
 }
-
-type FiberExit = Exit<unknown, unknown, Interrupted>;
 
 interface FiberState {
   readonly handle: Fiber<unknown, unknown>;
   readonly machine: Machine<Exit<unknown, unknown>>;
-  readonly parent: FiberState | undefined;
-  readonly children: Set<FiberState>;
-  /** The fibers waiting for this one to end, and what each makes of its exit. */
-  readonly joiners: Map<FiberState, (exit: FiberExit) => unknown>;
-  status: "runnable" | "running" | "sleeping" | "joining" | "draining" | "done";
-  /** What it does when it gets a turn. */
+  readonly children: FiberState[];
+  /** What it does with its next turn. */
   next: () => Turn<Exit<unknown, unknown>>;
-  interrupting: boolean;
-  until: number;
-  waitingOn: FiberState | undefined;
+  /** When it wakes up, if it is asleep. */
+  until: number | undefined;
+  /** The fibers it waits for, if any. One of them ending may be what it needs. */
+  waiting: { readonly on: ReadonlyArray<FiberState>; readonly check: () => void } | undefined;
+  /** It was interrupted, or has nothing left to interrupt. */
+  stopping: boolean;
   exit: FiberExit | undefined;
 }
 
 const INTERRUPTED: FiberExit = { ok: false, cause: { _tag: "Interrupted" } };
 
-/** Runs a program on virtual time, with the strategy choosing which fiber gets each turn. */
+const hasEnded = (f: FiberState) => f.exit !== undefined;
+const namesOf = (fibers: ReadonlyArray<FiberState>) => fibers.map((f) => f.handle.name).join(", ");
+
+/** Runs a program on virtual time. The strategy chooses which fiber gets each turn. */
 export function run<A, S extends Row>(
   program: SimProgram<A, S>,
-  { seed, maxSteps = 100_000, strategy = random() }: RunOptions,
+  { seed, maxSteps = 100_000, strategy = random }: RunOptions,
 ): SimResult<A, FailureOf<S>> {
-  const pick = strategy.chooser(seed);
+  const pick = strategy(seed);
   const chance = prng(seed ^ 0x5bd1e995);
-  const choices: number[] = [];
-  const turns: number[] = [];
-  const trace: TraceEvent[] = [];
   const fibers: FiberState[] = [];
-  const runnable: FiberState[] = [];
+  const runnable = new Set<FiberState>();
+  const ended: FiberState[] = [];
+  const schedule: number[] = [];
+  const trace: TraceEvent[] = [];
   let preemptions = 0;
-  let steps = 0;
   let now = 0;
 
   const log = (f: FiberState, what: string) =>
     trace.push({ time: now, fiber: f.handle.name, what });
 
-  const schedule = (f: FiberState, next: FiberState["next"]) => {
+  /** Puts `f` in line for a turn, whatever it was waiting for. */
+  const enqueue = (f: FiberState, next: FiberState["next"]) => {
     f.next = next;
-    f.status = "runnable";
-    f.waitingOn = undefined;
-    runnable.push(f);
+    f.until = undefined;
+    f.waiting = undefined;
+    runnable.add(f);
   };
 
   const resume = (f: FiberState, value: unknown) =>
-    schedule(f, () => f.machine.resume(succeed(value)));
+    enqueue(f, () => f.machine.resume(succeed(value)));
 
-  const spawn = (body: AnyKyoot, parent?: FiberState, name?: string): FiberState => {
-    const id = fibers.length;
+  const spawn = (body: AnyKyoot, name: string): FiberState => {
     const machine = new Machine<Exit<unknown, unknown>>(Fail.run(body), { preempt: true });
     const f: FiberState = {
-      handle: { id, name: name ?? (parent === undefined ? "main" : `#${id}`) },
+      handle: { id: fibers.length, name },
       machine,
-      parent,
-      children: new Set(),
-      joiners: new Map(),
-      status: "runnable",
+      children: [],
       next: () => machine.go(),
-      interrupting: false,
-      until: 0,
-      waitingOn: undefined,
+      until: undefined,
+      waiting: undefined,
+      stopping: false,
       exit: undefined,
     };
     fibers.push(f);
-    runnable.push(f);
-    parent?.children.add(f);
+    runnable.add(f);
     return f;
   };
 
-  const complete = (f: FiberState, exit: FiberExit) => {
-    f.status = "done";
-    log(f, `done: ${showExit(exit)}`);
-    for (const [joiner, answer] of f.joiners) {
-      if (joiner.waitingOn === f) resume(joiner, answer(exit));
+  /** Has `f` wait for other fibers until `ready` holds, and then does `then`. */
+  const wait = (
+    f: FiberState,
+    on: ReadonlyArray<FiberState>,
+    ready: () => boolean,
+    then: () => void,
+  ) => {
+    const check = () => {
+      if (!ready()) return;
+      f.waiting = undefined;
+      then();
+    };
+    f.waiting = { on, check };
+    check();
+  };
+
+  const interrupt = (targets: ReadonlyArray<FiberState>) => {
+    for (const f of targets) {
+      if (f.stopping) continue;
+      f.stopping = true;
+      if (!f.machine.cancelAfterCleanup()) enqueue(f, () => f.machine.cancel());
     }
-    const { parent } = f;
-    parent?.children.delete(f);
-    if (parent?.status === "draining" && parent.children.size === 0) complete(parent, parent.exit!);
   };
 
-  /** Ends a fiber, once the fibers it leaves running have been interrupted. */
+  /** Ends `f`, once the fibers it leaves behind have been stopped. */
   const finish = (f: FiberState, exit: FiberExit) => {
-    f.exit = exit;
-    if (f.children.size === 0) return complete(f, exit);
-    f.status = "draining";
-    for (const child of f.children) requestInterrupt(child);
+    f.stopping = true;
+    interrupt(f.children);
+    const childless = () => f.children.every(hasEnded);
+    wait(f, f.children, childless, () => {
+      f.exit = exit;
+      ended.push(f);
+      log(f, `done: ${showExit(exit)}`);
+      for (const other of fibers) if (other.waiting?.on.includes(f)) other.waiting.check();
+    });
   };
 
-  const requestInterrupt = (f: FiberState) => {
-    if (f.interrupting || f.status === "done" || f.status === "draining") return;
-    f.interrupting = true;
-    if (f.machine.cancelAfterCleanup()) return;
-    if (f.status === "runnable") runnable.splice(runnable.indexOf(f), 1);
-    schedule(f, () => f.machine.cancel());
-  };
-
-  /** Has `f` wait until `target` is done, and resumes it with what `answer` makes of the exit. */
-  const join = (f: FiberState, target: FiberState, answer: (exit: FiberExit) => unknown) => {
-    if (target.status === "done") return resume(f, answer(target.exit!));
-    f.status = "joining";
-    f.waitingOn = target;
-    target.joiners.set(f, answer);
-  };
-
-  const fiberOf = (handle: Fiber<unknown, unknown>) => {
+  const stateOf = (handle: Fiber<unknown, unknown>) => {
     const f = fibers[handle?.id];
-    if (f === undefined) throw new Error(`sim: not a fiber: ${show(handle)}`);
+    if (f === undefined || f.handle !== handle) {
+      throw new Error(`sim: not a fiber of this run: ${show(handle)}`);
+    }
     return f;
   };
 
@@ -173,35 +160,37 @@ export function run<A, S extends Row>(
     switch (key) {
       case "fiber/fork": {
         const inherited = f.machine.inherited();
-        const body = inherited.reduce((k, handlers) => install(handlers)(k), payload.program);
-        const child = spawn(body, f, payload.name);
+        const body = inherited.reduce((k, handlers) => install(handlers, true)(k), payload.program);
+        const child = spawn(body, payload.name ?? `#${fibers.length}`);
+        f.children.push(child);
         log(f, `fork ${child.handle.name}`);
         return resume(f, child.handle);
       }
-      case "fiber/join": {
-        const target = fiberOf(payload);
-        log(f, `join ${target.handle.name}`);
-        return join(f, target, (exit) => exit);
+      case "fiber/first": {
+        const on = payload.map(stateOf);
+        log(f, `wait for ${namesOf(on)}`);
+        const first = () => ended.find((other) => on.includes(other));
+        const found = () => resume(f, [first()!.handle, first()!.exit]);
+        return wait(f, on, () => first() !== undefined, found);
       }
       case "fiber/interrupt": {
-        const target = fiberOf(payload);
-        log(f, `interrupt ${target.handle.name}`);
-        requestInterrupt(target);
-        if (target !== f) return join(f, target, () => undefined);
+        const on = payload.map(stateOf);
+        log(f, `interrupt ${namesOf(on)}`);
         // It can't wait for its own end. If it is cleaning up, it carries on with that.
-        if (f.status === "running") resume(f, undefined);
-        return;
+        const others = on.filter((other) => other !== f);
+        const stopped = () => others.every(hasEnded);
+        wait(f, others, stopped, () => resume(f, undefined));
+        return interrupt(on);
       }
       case "fiber/stop":
-        f.interrupting = true;
-        return schedule(f, () => f.machine.cancel());
+        f.stopping = true;
+        return enqueue(f, () => f.machine.cancel());
       case "fiber/yieldNow":
         return resume(f, undefined);
       case "clock/sleep": {
         // NaN would never come due, and the clock would look for the next sleeper forever.
         const ms = Math.max(0, payload) || 0;
         log(f, `sleep ${showTime(ms)}`);
-        f.status = "sleeping";
         f.until = now + ms;
         return;
       }
@@ -212,28 +201,23 @@ export function run<A, S extends Row>(
         log(f, `random → ${x.toFixed(3)}`);
         return resume(f, x);
       }
-      default: {
-        const unhandled: { readonly key: string } = { key };
-        log(f, `unhandled ${unhandled.key}`);
-        throw new Error(`sim: no handler for effect '${unhandled.key}' in fiber ${f.handle.name}`);
-      }
+      default:
+        log(f, `unhandled ${key as string}`);
+        throw new Error(`sim: no handler for effect '${key as string}' in fiber ${f.handle.name}`);
     }
   };
 
   const advance = (f: FiberState) => {
-    f.status = "running";
-    let turn: Turn<Exit<unknown, unknown>>;
-    try {
-      turn = f.next();
-    } catch (defect) {
-      return finish(f, Fail.Exit.defect(defect));
-    }
+    runnable.delete(f);
+    const turn = f.next();
     switch (turn.outcome) {
       case "done":
-        return finish(f, f.interrupting ? INTERRUPTED : turn.value);
+        return finish(f, f.stopping ? INTERRUPTED : turn.value);
+      case "threw":
+        return finish(f, Fail.Exit.defect(turn.error));
       case "preempted": {
         const { key, payload } = turn;
-        return schedule(f, () => {
+        return enqueue(f, () => {
           // Logged when it runs: until then, other fibers go first, or this one is interrupted.
           log(f, payload === undefined ? key : `${key} ${show(payload)}`);
           return f.machine.go();
@@ -243,59 +227,42 @@ export function run<A, S extends Row>(
         try {
           return answer(f, turn as unknown as SimOps);
         } catch (error) {
-          return schedule(f, () => f.machine.resume(raise(error)));
+          return enqueue(f, () => f.machine.resume(raise(error)));
         }
     }
   };
 
-  /** Moves time on to when the next sleeper wakes up. False if there is none. */
-  const wakeNext = () => {
-    const sleepers = fibers.filter((f) => f.status === "sleeping");
-    if (sleepers.length === 0) return false;
-    now = Math.min(...sleepers.map((f) => f.until));
-    for (const f of sleepers) if (f.until <= now) resume(f, undefined);
+  /** Moves time on to when the next sleeper wakes up. False if everyone waits for someone else. */
+  const wake = () => {
+    const times = fibers.flatMap((f) => f.until ?? []);
+    if (times.length === 0) return false;
+    now = Math.min(...times);
+    for (const f of fibers) if (f.until !== undefined && f.until <= now) resume(f, undefined);
     return true;
   };
 
-  const blocked = (f: FiberState) => {
-    const names = [...(f.waitingOn === undefined ? f.children : [f.waitingOn])].map(
-      (other) => other.handle.name,
-    );
-    return `${f.handle.name} waits for ${f.waitingOn === undefined ? "its children " : ""}${names.join(", ")}`;
-  };
-
-  const main = spawn(program as AnyKyoot);
-  let last: FiberState | undefined;
+  const main = spawn(program as AnyKyoot, "main");
+  let last: number | undefined;
   let stuck: Stuck | undefined;
-  while (main.status !== "done" && stuck === undefined) {
-    if (runnable.length === 0) {
-      if (wakeNext()) continue;
-      const waiting = fibers.filter((f) => f.status !== "done");
-      stuck = { _tag: "Deadlock", blocked: waiting.map(blocked) };
-    } else if (++steps > maxSteps) {
-      stuck = { _tag: "StepLimit", steps };
+  while (main.exit === undefined && stuck === undefined) {
+    if (runnable.size === 0 && !wake()) {
+      const blocked = fibers.flatMap((f) => {
+        if (f.waiting === undefined) return [];
+        const on = f.waiting.on.filter((other) => !hasEnded(other));
+        return `${f.handle.name} waits for ${namesOf(on)}`;
+      });
+      stuck = { _tag: "Deadlock", blocked };
+    } else if (schedule.length === maxSteps) {
+      stuck = { _tag: "StepLimit", steps: maxSteps };
     } else {
-      const ids = runnable.map((f) => f.handle.id);
-      const choice = pick(ids, choices.length);
-      const f = runnable[choice]!;
-      if (last !== undefined && f !== last && runnable.includes(last)) preemptions++;
-      last = f;
-      choices.push(choice);
-      turns.push(f.handle.id);
-      runnable.splice(choice, 1);
-      advance(f);
+      const ids = [...runnable].map((f) => f.handle.id);
+      const id = pick(ids, schedule.length);
+      if (last !== undefined && id !== last && ids.includes(last)) preemptions++;
+      last = id;
+      schedule.push(id);
+      advance(fibers[id]!);
     }
   }
-  const exit = stuck === undefined ? main.exit! : ({ ok: false, cause: stuck } as const);
-  return {
-    seed,
-    strategy: strategy.name,
-    choices,
-    schedule: turns,
-    preemptions,
-    exit: exit as SimExit<A, FailureOf<S>>,
-    trace,
-    now,
-    steps,
-  };
+  const exit = stuck === undefined ? main.exit : { ok: false, cause: stuck };
+  return { seed, schedule, preemptions, exit: exit as SimExit<A, FailureOf<S>>, trace, now };
 }

@@ -1,4 +1,4 @@
-import { effect, op } from "./core.ts";
+import { effect, op } from "./effect.ts";
 
 export const Clock = effect("clock", {
   /** Waits this many milliseconds. */

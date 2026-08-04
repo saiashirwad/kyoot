@@ -1,22 +1,9 @@
 import { Clock } from "./clock.ts";
-import {
-  defer,
-  effect,
-  gen,
-  op,
-  succeed,
-  type AnyKyoot,
-  type FailRow,
-  type FailureOf,
-  type Kyoot,
-  type OpsOf,
-  type Row,
-  type RowOf,
-  type ValueOf,
-  type WithoutFail,
-} from "./core.ts";
+import { effect, op, type OpsOf } from "./effect.ts";
 import * as Fail from "./fail.ts";
 import type { Exit, Interrupted } from "./fail.ts";
+import { gen, type AnyKyoot, type Kyoot, type RowOf, type ValueOf } from "./program.ts";
+import type { FailRow, FailureOf, Row, WithoutFail } from "./row.ts";
 
 /** A program that runs next to the one that forked it, and ends with an A or fails with an E. */
 export interface Fiber<out A, out E = never> {
@@ -26,28 +13,28 @@ export interface Fiber<out A, out E = never> {
 }
 
 type AnyFiber = Fiber<unknown, unknown>;
+export type FiberExit<A = unknown, E = unknown> = Exit<A, E, Interrupted>;
 
-/** What a driver needs to answer to have fibers. The typed ways to perform these are in `Fiber`. */
+/** What a driver has to answer to have fibers. `Fiber` has the typed ways to perform these. */
 export const FiberOps = effect("fiber", {
   fork: op<{ readonly program: AnyKyoot; readonly name: string | undefined }, AnyFiber>(),
-  /** Waits for a fiber to end. */
-  join: op<AnyFiber, Exit<unknown, unknown, Interrupted>>(),
-  /** Stops a fiber, and waits until its cleanup is done. */
-  interrupt: op<AnyFiber>(),
+  /** Waits until one of these fibers has ended, and tells which was first, and how. */
+  first: op<ReadonlyArray<AnyFiber>, readonly [fiber: AnyFiber, exit: FiberExit]>(),
+  /** Stops these fibers, and waits until they have cleaned up. */
+  interrupt: op<ReadonlyArray<AnyFiber>>(),
   /** Ends the fiber that performs it, as interrupted. */
   stop: op<void, never>(),
   yieldNow: op(),
 });
 
+type Fibers = OpsOf<typeof FiberOps>;
 type Forks = OpsOf<typeof FiberOps.fork>;
-type Joins = OpsOf<typeof FiberOps.join>;
+type Waits = OpsOf<typeof FiberOps.first>;
 type Stops = OpsOf<typeof FiberOps.stop>;
-/** What it takes to run several programs and stop the ones that are left. */
-type Races = Forks | Joins | Stops | OpsOf<typeof FiberOps.interrupt>;
 
 /**
- * Starts a fiber. Its effects are handled by the handlers around the fork, and its failure goes to
- * whoever joins it. It is interrupted if it is still running when the fiber that forked it ends.
+ * Starts a fiber. The handlers around the fork answer its ops, and whoever joins it gets its
+ * failure. If it is still running when the fiber that forked it ends, it is interrupted.
  */
 const fork = <A, S extends Row>(
   program: Kyoot<A, S>,
@@ -56,98 +43,61 @@ const fork = <A, S extends Row>(
   FiberOps.fork({ program, name: options.name }) as never;
 
 /** Waits for a fiber, and tells how it ended. */
-const wait = <A, E>(fiber: Fiber<A, E>): Kyoot<Exit<A, E, Interrupted>, Joins> =>
-  FiberOps.join(fiber) as never;
+const wait = <A, E>(fiber: Fiber<A, E>): Kyoot<FiberExit<A, E>, Waits> =>
+  FiberOps.first([fiber]).map(([, exit]) => exit) as never;
 
-/** Waits for a fiber, and ends the same way: with its value, its failure, its defect, or stopped. */
-const join = <A, E>(fiber: Fiber<A, E>): Kyoot<A, Joins | Stops | FailRow<E>> =>
-  gen(function* () {
-    const exit = yield* wait(fiber);
-    if (!exit.ok && exit.cause._tag === "Interrupted") return yield* FiberOps.stop();
-    return yield* Fail.fromExit(exit as Exit<A, E>);
-  });
+/** Ends like a fiber did. An interrupted one has no value to give, so then this stops as well. */
+const endLike = <A, E>(exit: FiberExit<A, E>): Kyoot<A, Stops | FailRow<E>> =>
+  !exit.ok && exit.cause._tag === "Interrupted"
+    ? (FiberOps.stop() as never)
+    : Fail.fromExit(exit as Exit<A, E>);
 
-type Decide = (exit: Exit<unknown, unknown>) => AnyKyoot;
+/** Waits for a fiber, and ends the way it did. */
+const join = <A, E>(fiber: Fiber<A, E>): Kyoot<A, Waits | Stops | FailRow<E>> =>
+  wait(fiber).flatMap((exit) => endLike(exit));
 
-/**
- * Runs every body in a fiber of its own, until one of them decides how this ends. Then it stops the
- * others, and waits for all of them. If nobody decides, `otherwise` does.
- */
-const untilDecided = (
-  bodies: ReadonlyArray<(decide: Decide) => AnyKyoot>,
-  names: ReadonlyArray<string | undefined>,
-  otherwise: () => AnyKyoot,
-): AnyKyoot =>
-  gen(function* () {
-    const fibers: AnyFiber[] = [];
-    let outcome: Exit<unknown, unknown> | undefined;
-    const stopOthers = (self?: number) =>
-      gen(function* () {
-        for (const [i, fiber] of fibers.entries()) if (i !== self) yield* FiberOps.interrupt(fiber);
-      });
-
-    for (const [i, body] of bodies.entries()) {
-      if (outcome !== undefined) break;
-      const decide: Decide = (exit) =>
-        gen(function* () {
-          if (outcome !== undefined) return;
-          outcome = exit;
-          yield* stopOthers(i);
-        });
-      fibers.push(yield* fork(body(decide), { name: names[i] }));
-    }
-    if (outcome !== undefined) yield* stopOthers();
-
-    let stopped = false;
-    for (const fiber of fibers) if (!(yield* wait(fiber)).ok) stopped = true;
-    if (outcome !== undefined) return yield* Fail.fromExit(outcome) as AnyKyoot;
-    return yield* stopped ? (FiberOps.stop() as AnyKyoot) : otherwise();
-  });
-
-/** Runs programs at the same time, and ends the way the first of them ends. The others are stopped. */
+/** Runs programs at the same time, ends the way the first of them does, and stops the others. */
 const race = <const Ks extends ReadonlyArray<AnyKyoot>>(
   programs: Ks,
-  options: { readonly names?: ReadonlyArray<string> } = {},
-): Kyoot<ValueOf<Ks[number]>, Races | RowOf<Ks[number]>> =>
-  untilDecided(
-    programs.map((program) => (decide) => Fail.run(program).flatMap(decide)),
-    options.names ?? [],
-    () => FiberOps.stop() as AnyKyoot,
-  );
+  { names = [] }: { readonly names?: ReadonlyArray<string> } = {},
+): Kyoot<ValueOf<Ks[number]>, Fibers | RowOf<Ks[number]>> =>
+  gen(function* () {
+    const fibers: AnyFiber[] = [];
+    for (const [i, program] of programs.entries()) {
+      fibers.push(yield* fork(program, { name: names[i] }));
+    }
+    const [, exit] = yield* FiberOps.first(fibers);
+    yield* FiberOps.interrupt(fibers);
+    return yield* endLike(exit);
+  }) as never;
 
 /**
- * Runs programs at the same time, or at most `concurrency` of them, and collects their values. If
- * one fails, the others are stopped.
+ * Runs programs at the same time, or `concurrency` of them at a time, and collects their values. If
+ * one doesn't end with a value, this ends the way it did, and stops the others.
  */
 const all = <const Ks extends ReadonlyArray<AnyKyoot>>(
   programs: Ks,
   options: { readonly concurrency?: number; readonly names?: ReadonlyArray<string> } = {},
-): Kyoot<{ -readonly [K in keyof Ks]: ValueOf<Ks[K]> }, Races | RowOf<Ks[number]>> =>
-  defer(() => {
+): Kyoot<{ -readonly [K in keyof Ks]: ValueOf<Ks[K]> }, Fibers | RowOf<Ks[number]>> =>
+  gen(function* () {
     const { concurrency = Infinity, names = [] } = options;
-    const workers = Math.min(programs.length, Math.floor(concurrency) || 1);
-    const values: unknown[] = new Array(programs.length);
-    let next = workers;
-    let failed = false;
-    const worker = (first: number) => (decide: Decide) =>
-      gen(function* () {
-        for (let i = first; !failed && i < programs.length; i = next++) {
-          const exit = yield* Fail.run(programs[i]!);
-          if (!exit.ok) {
-            failed = true;
-            return yield* decide(exit);
-          }
-          values[i] = exit.value;
-        }
-      });
-    return untilDecided(
-      Array.from({ length: workers }, (_, w) => worker(w)),
-      // A fiber that runs one program goes by its name. One that runs several can't.
-      workers === programs.length
-        ? names
-        : Array.from({ length: workers }, (_, w) => `${names[0] ?? "all"}.w${w}`),
-      () => succeed(values),
-    );
+    const values: unknown[] = [];
+    const running = new Map<AnyFiber, number>();
+    let next = 0;
+    while (next < programs.length || running.size > 0) {
+      if (next < programs.length && running.size < Math.max(1, concurrency)) {
+        running.set(yield* fork(programs[next]!, { name: names[next] }), next++);
+        continue;
+      }
+      const [fiber, exit] = yield* FiberOps.first([...running.keys()]);
+      if (!exit.ok) {
+        yield* FiberOps.interrupt([...running.keys()]);
+        return yield* endLike(exit);
+      }
+      values[running.get(fiber)!] = exit.value;
+      running.delete(fiber);
+    }
+    return values;
   }) as never;
 
 export class Timeout {
@@ -164,18 +114,18 @@ const timeout = <A, S extends Row>(
   ms: number,
   program: Kyoot<A, S>,
   { name }: { readonly name?: string } = {},
-): Kyoot<A, Races | OpsOf<typeof Clock.sleep> | S | FailRow<Timeout>> =>
-  race(
-    [program, Clock.sleep(ms).flatMap(() => Fail.fail(new Timeout(ms)))],
-    name === undefined ? {} : { names: [name, `${name}.timer`] },
-  );
+): Kyoot<A, Fibers | OpsOf<typeof Clock.sleep> | S | FailRow<Timeout>> =>
+  race([program, Clock.sleep(ms).flatMap(() => Fail.fail(new Timeout(ms)))], {
+    names: name === undefined ? [] : [name, `${name}.timer`],
+  });
 
 export const Fiber = {
   fork,
   join,
   wait,
-  interrupt: (fiber: AnyFiber) => FiberOps.interrupt(fiber),
-  /** Lets other fibers run first. */
+  /** Stops fibers, and waits until they have cleaned up. */
+  interrupt: (...fibers: ReadonlyArray<AnyFiber>) => FiberOps.interrupt(fibers),
+  /** Lets other fibers go first. */
   yieldNow: () => FiberOps.yieldNow(),
   all,
   race,

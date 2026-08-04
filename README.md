@@ -1,91 +1,178 @@
 # kyoot
 
-Typed algebraic effects for TypeScript, as a research prototype. A program describes what it wants done. Handlers decide what that means, and a driver decides how it runs: straight through, one step at a time, from a journal, or on a simulated scheduler that looks for races.
+Write down what a program does. Decide later what that means.
 
-Performing an effect adds it to the program's type, and handling it takes it out again. A program only runs once nothing is left, so a missing handler is a type error.
+Usually the two go together. A line like `await db.sellTo(fan)` says what the program wants, and also goes and does it, right there. That is fine until you want to run the same code in another way: in a test without a database, one step at a time while somebody makes up their mind, tomorrow from where it stopped today, or a hundred times in a slightly different order to see if it breaks.
 
-## Quick start
+In kyoot, a program can only ask. Something outside of it comes up with the answers. This is a research project to find out how far that one idea goes in TypeScript.
+
+## A program asks
+
+This one buys a ticket:
 
 ```ts
-import { effect, Fail, Kyoot, op } from "kyoot";
+import { effect, Kyoot, op } from "kyoot";
 
-const Users = effect("users", {
-  find: op<string, { name: string } | undefined>(),
+const Tickets = effect("tickets", {
+  left: op<void, number>(),
+  sell: op<string>(),
 });
 
-const greet = (id: string) =>
+const buy = (fan: string) =>
   Kyoot.gen(function* () {
-    const user = yield* Users.find(id);
-    if (!user) return yield* Fail.fail(`no user ${id}`);
-    return `hello ${user.name}`;
+    const left = yield* Tickets.left();
+    if (left === 0) return "sold out";
+    yield* Tickets.sell(fan);
+    return "got a ticket";
+  });
+```
+
+Every `yield*` is a question. `left` takes nothing and wants a number back. `sell` takes a name and only wants to know when it's done. The program has no idea who is going to answer, and `buy("ada")` doesn't buy anything yet. It just gives you the program, as a value.
+
+TypeScript does know what the program is going to ask. It's in the type, and you can't run a program until there is an answer for everything.
+
+## A handler answers
+
+```ts
+const boxOffice = (tickets: number, sold: string[] = []) =>
+  Tickets.handle({
+    left: () => tickets - sold.length,
+    sell: (fan) => {
+      sold.push(fan);
+    },
   });
 
-const users = new Map([["1", { name: "ada" }]]);
-
-greet("1").pipe(Users.handle({ find: (id) => users.get(id) }), Fail.run, Kyoot.runSync); // { ok: true, value: "hello ada" }
+Kyoot.runSync(buy("ada").pipe(boxOffice(1))); // "got a ticket"
+Kyoot.runSync(buy("ada").pipe(boxOffice(0))); // "sold out"
 ```
 
-## Effects
+This box office keeps its tickets in memory, which is all that a test needs.
 
-An effect is a named group of ops. `op<string, number>()` takes a string and answers with a number.
+Handlers can also sit in between. This one tells you what is going on, and passes the question on to the next handler:
 
 ```ts
-const Db = effect("db", {
-  get: op<string, number>(),
-  set: op<{ key: string; value: number }>(),
+const announced = Tickets.sell.handle(function* (fan) {
+  console.log(`selling to ${fan}`);
+  yield* Tickets.sell(fan);
 });
+
+Kyoot.runSync(buy("ada").pipe(announced, boxOffice(1))); // prints "selling to ada"
 ```
 
-`handle` answers ops with a value, a program, or a generator. It works on the whole effect or on a single op, and the ops you leave out stay in the program's type.
+And this one doesn't answer at all, so the program ends there:
 
 ```ts
-program.pipe(
-  Db.get.handle((key) => cache.get(key) ?? Db.get(key)),
-  Db.handle({
-    get: (key) => db.get(key) ?? 0,
-    set: ({ key, value }) => {
-      db.set(key, value);
-    },
-  }),
+const closed = Tickets.left.control(() => "come back tomorrow");
+
+Kyoot.runSync(buy("ada").pipe(closed, boxOffice(1))); // "come back tomorrow"
+```
+
+## One program, many ways to run it
+
+With the asking and the answering apart, there is room for something in the middle. `buy` stays the same in all of these.
+
+### One question at a time
+
+`Kyoot.step` runs up to the first question and stops. You answer when you're ready. That is how you connect a program to a real database, a web page or a person.
+
+```ts
+let step = Kyoot.step(buy("ada"));
+while (!step.done) {
+  if (step.key === "tickets/left") step = step.resume(await db.countTickets());
+  else step = step.resume(await db.sellTo(step.payload));
+}
+console.log(step.value); // "got a ticket"
+```
+
+### From where it stopped
+
+`Journal.step` does the same, and also writes down each answer. What it writes is plain JSON. Hand that to the same program next week, or on another machine, and it goes straight to the first question that has no answer yet.
+
+```ts
+import * as Journal from "kyoot/journal";
+
+const journal = JSON.parse(await load("ada"));
+const step = Journal.step(buy("ada"), journal);
+// Answer as many questions as you like, and then:
+await save("ada", JSON.stringify(journal));
+```
+
+### All at once
+
+Ada and Bob both want the last ticket. What could go wrong? The simulator runs them side by side, in a different order each time, until something does.
+
+```ts
+import { Fiber } from "kyoot";
+import * as Sim from "kyoot/sim";
+
+const lastTicket = Kyoot.defer(() => {
+  const sold: string[] = [];
+  const everyone = Fiber.all([buy("ada"), buy("bob")], { names: ["ada", "bob"] });
+  return everyone.pipe(boxOffice(1, sold)).map(() => sold);
+});
+
+const race = Sim.explore(lastTicket, {
+  seeds: 100,
+  check: ({ exit }) => exit.ok && exit.value.length === 1,
+});
+if (!race.ok) console.log(Sim.format(race.result.trace));
+```
+
+```
+main  fork ada
+      fork bob
+      wait for ada, bob
+ada   tickets/left
+bob   tickets/left
+      tickets/sell "bob"
+      done: ok "got a ticket"
+ada   tickets/sell "ada"
+      done: ok "got a ticket"
+main  wait for ada
+      done: ok ["bob","ada"]
+```
+
+They both look, and then they both buy. This is the simplest way to make it happen that the simulator could find, and it happens the same way every time, so you can take your time to fix it. Time is simulated as well. A program that waits for an hour is done right away.
+
+## When something goes wrong
+
+A question can say how it might fail. Then its handler can't fail in any other way, and the failure stays in the type of the program until someone deals with it.
+
+```ts
+import { Fail } from "kyoot";
+
+type Declined = { readonly _tag: "Declined"; readonly reason: string };
+
+const Cards = effect("cards", { charge: op<number, string, Declined>() });
+
+const pay = Cards.charge(50).pipe(
+  Fail.catchTag("Declined", ({ reason }) => `no ticket, ${reason}`),
 );
 ```
 
-An op performed inside its own handler goes to the next handler out. That is how the cache above falls back on the database, and how handlers stack ([`layers.ts`](packages/kyoot/examples/layers.ts)).
+Cleanup goes in a `finally`, like you're used to. It runs however the program ends, even if somebody stops it halfway.
 
-`control` also decides whether the program goes on: it gets `(payload, resume)`, and whatever it returns without resuming becomes the program's result.
+## What it can't do
 
-Handlers reach into the fibers that are forked inside them. A fiber can end the program like any other part of it can, and then all of it ends, the other fibers included. Forking a program and joining it right away is the same as just running it. A fiber also can't outlive a `control` that it was forked in.
+kyoot never waits for anything itself. This version has no runtime for real time and real I/O, so running things side by side, the clock and randomness only work in the simulator. The outside world comes in through `Kyoot.step`.
 
-An op's name, such as `db/get`, is its identity. It is what shows up in traces, journals and errors. Declaring the same name with a different type is a type error.
+You also shouldn't build on it. The API changes every time there is a better idea, and nobody looks back. It isn't on npm either.
 
-## Failures
+## Try it
 
-An op says how it can fail, as in `op<string, User, NotFound>()`, and its handlers can't fail in any other way. Whoever performs it can recover, and in a `.pipe` the type of the error is inferred:
-
-```ts
-Users.load(id).pipe(Fail.catchTag("NotFound", (error) => guest(error.id)));
-```
-
-Cleanup in a `finally` or in `Kyoot.ensuring` runs before the recovery does. An interrupt that arrives while `ensuring` is cleaning up waits for it. A `finally` that was reached normally gives no such guarantee, because a generator doesn't tell when it is inside one.
-
-## Drivers
-
-- **`Kyoot.runSync`** runs a program whose effects are all handled.
-- **`Kyoot.step`** stops at each op that is left, for a UI, a server or a test to answer. Checking `step.key` tells which op it is, and what it takes ([`step.ts`](packages/kyoot/examples/step.ts)).
-- **`Journal.step`**, from `kyoot/journal`, does the same and records the answers. Given a journal, it replays that first, so a program picks up where it was after a restart ([`journal.ts`](packages/kyoot/examples/journal.ts)). It throws `Journal.Diverged` if the program no longer does what was recorded.
-- **`Sim.run`** and **`Sim.explore`**, from `kyoot/sim`, run fibers on virtual time. The same seed gives the same run, and `explore` tries many, then shrinks a schedule that fails ([`tickets.ts`](packages/kyoot/examples/tickets.ts)).
-
-`Fiber`, `Clock` and `Random` are effects too. The simulator answers them. There is no live scheduler on this branch, so fibers only run there.
-
-## Development
-
-Requires Node 22.18+.
+You need Node 22.18 or newer, and pnpm.
 
 ```sh
 pnpm install
 node packages/kyoot/examples/tickets.ts
-pnpm check
-pnpm bench:types # how long TypeScript takes to check programs built on kyoot
 ```
 
-MIT licensed. See [LICENSE](LICENSE).
+That is the race for the last ticket again, this time with a payment in it, and with a fix. There is also [an order that survives between requests](packages/kyoot/examples/journal.ts), [a checkout that runs on events](packages/kyoot/examples/step.ts), and [a cache in front of a store](packages/kyoot/examples/layers.ts).
+
+If you change something, `pnpm check` tells you whether it still works.
+
+## Where the idea comes from
+
+It's called algebraic effects, and there are languages built around it, like [Koka](https://koka-lang.github.io/koka/doc/index.html). [Kyo](https://github.com/getkyo/kyo) does it for Scala. kyoot started out as a small version of that for TypeScript.
+
+[MIT licensed](LICENSE).

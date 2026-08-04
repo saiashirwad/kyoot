@@ -52,13 +52,27 @@ export type WithoutFail<S extends Row> = Exclude<
 
 export const fail = <E>(e: E): Kyoot<never, FailOp<E>> => makeOp(FAIL_ID, e) as never;
 
+/**
+ * Rejects an error handler annotated with something the program doesn't fail with. `Known` is what a
+ * handler may assume about the error without looking at the program. An `any` row is not checked.
+ */
+type Takes<S extends Row, E, Failure = FailPayload<S>, Known = unknown> = [Known] extends [E]
+  ? unknown
+  : 0 extends 1 & S
+    ? unknown
+    : [Failure] extends [E]
+      ? unknown
+      : { readonly "failures this handler does not take": Exclude<Failure, E> };
+
 export const intercept = <E = unknown, S2 extends Row = never>(
   f: (payload: E, next: (payload: E) => Kyoot<never, FailOp<E>>) => Kyoot<never, S2>,
-) =>
-  makeIntercept<OpId<typeof FAIL_ID, typeof FAIL_KEY>, E, never>(FAIL_ID, {
+) => {
+  const install = makeIntercept<OpId<typeof FAIL_ID, typeof FAIL_KEY>, E, never>(FAIL_ID, {
     local: true,
     atomic: true,
   })(f);
+  return <A, S extends Row>(k: Kyoot<A, S> & Takes<S, E>) => install<A, S>(k);
+};
 
 const handleFail = <A, S extends Row, B, S2 extends Row>(
   k: Kyoot<A, S>,
@@ -89,7 +103,7 @@ export const fromResult = <E, A = never>(r: Result<E, A>): Kyoot<A, FailRow<E>> 
 
 export const catchAll =
   <E, B, S2 extends Row>(f: (e: E) => Kyoot<B, S2>) =>
-  <A, S extends Row>(k: Kyoot<A, S>): Kyoot<A | B, WithoutFail<S> | S2> =>
+  <A, S extends Row>(k: Kyoot<A, S> & Takes<S, E>): Kyoot<A | B, WithoutFail<S> | S2> =>
     handleFail(k, f) as never;
 
 export const orThrow = <A, S extends Row>(k: Kyoot<A, S>): Kyoot<A, WithoutFail<S>> =>
@@ -113,8 +127,13 @@ type WithoutFailTag<S extends Row, T extends string> = S extends unknown
 
 export const catchTag =
   <T extends string, E extends { _tag: T }, B, S2 extends Row>(tag: T, f: (e: E) => Kyoot<B, S2>) =>
-  <A, S extends Row>(k: Kyoot<A, S>): Kyoot<A | B, WithoutFailTag<S, T> | S2> =>
-    catchAll((e: Tagged): AnyKyoot => (e._tag === tag ? f(e as E) : fail(e)))(k) as never;
+  <A, S extends Row>(
+    k: Kyoot<A, S> &
+      Takes<S, E, Extract<FailPayload<S>, { readonly _tag: T }>, { readonly _tag: T }>,
+  ): Kyoot<A | B, WithoutFailTag<S, T> | S2> =>
+    handleFail(k, (e: Tagged | null | undefined): AnyKyoot =>
+      e?._tag === tag ? f(e as E) : fail(e),
+    ) as never;
 
 export const mapError = <E, E2>(f: (e: E) => E2) => catchAll((e: E) => fail(f(e)));
 
@@ -127,15 +146,17 @@ export interface RetryPolicy {
 export const retry =
   (policy: RetryPolicy) =>
   <A, S extends Row>(k: Kyoot<A, S>): Kyoot<A, S | SleepOp> => {
+    // Not catchAll: it recovers first and cleans up after, so every retry would start while the
+    // failed attempts still held their resources.
     const attempt = (tries: number): Kyoot<A, any> =>
-      k.pipe(
-        catchAll((e: unknown): Kyoot<A, any> => {
-          if (tries >= policy.times || policy.while?.(e) === false) return fail(e);
-          const { delay = 0 } = policy;
-          return sleep(typeof delay === "function" ? delay(tries) : delay).flatMap(() =>
-            attempt(tries + 1),
-          );
-        }),
-      );
+      run(k).flatMap((r): Kyoot<A, any> => {
+        if (r.ok || r.cause._tag === "Defect") return fromResult(r);
+        const { error } = r.cause;
+        if (tries >= policy.times || policy.while?.(error) === false) return fail(error);
+        const { delay = 0 } = policy;
+        return sleep(typeof delay === "function" ? delay(tries) : delay).flatMap(() =>
+          attempt(tries + 1),
+        );
+      });
     return attempt(0);
   };

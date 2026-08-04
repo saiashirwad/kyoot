@@ -17,6 +17,7 @@ import {
   type OpId,
   type PayloadOf,
   type Resume,
+  type Row,
   type RowsOf,
   type SleepOp,
   type Spawning,
@@ -239,6 +240,33 @@ type _oneLeftRow = Expect<Equal<RowsOf<typeof oneLeft>, FailOp<Tagged2>>>;
 type _oneLeftValue = Expect<Equal<ValueOf<typeof oneLeft>, number | "r">>;
 const noneLeft = oneLeft.pipe(Fail.catchTag("Two", () => Kyoot.succeed(0)));
 type _noneLeftRow = Expect<Equal<RowsOf<typeof noneLeft>, never>>;
+
+class Detailed {
+  readonly _tag = "Detailed";
+  readonly detail: string = "";
+}
+type Other = { readonly _tag: "Detailed"; readonly detail: number };
+const detailed = Fail.fail(new Detailed());
+const byTag = detailed.pipe(Fail.catchTag("Detailed", (e: Detailed) => Kyoot.succeed(e.detail)));
+type _byTagValue = Expect<Equal<ValueOf<typeof byTag>, string>>;
+const wider = detailed.pipe(Fail.catchAll((e: Detailed | string) => Kyoot.succeed(e)));
+type _widerRow = Expect<Equal<RowsOf<typeof wider>, never>>;
+// @ts-expect-error an annotated error must match what the program fails with
+detailed.pipe(Fail.catchAll((e: string) => Kyoot.succeed(e)));
+// @ts-expect-error an annotated error must match the failure with that tag
+detailed.pipe(Fail.catchTag("Detailed", (e: Other) => Kyoot.succeed(e.detail)));
+// @ts-expect-error an annotated error must match when it is rewritten too
+detailed.pipe(Fail.mapError((e: string) => e.length));
+// @ts-expect-error an annotated error must match when it is only observed
+detailed.pipe(Fail.intercept((e: string, next) => next(e)));
+const observed = detailed.pipe(Fail.intercept((e: Detailed, next) => next(e)));
+type _observedRow = Expect<Equal<RowsOf<typeof observed>, FailOp<Detailed>>>;
+// A handler that assumes nothing about the error fits a program whose row isn't known yet.
+const orNull = <A, S extends Row>(k: KyootT<A, S>) =>
+  k.pipe(
+    Fail.catchTag("Detailed", () => Kyoot.succeed(null)),
+    Fail.catchAll(() => Kyoot.succeed(null)),
+  );
 
 const emittedOne = Emit("a");
 type _emitRow = Expect<

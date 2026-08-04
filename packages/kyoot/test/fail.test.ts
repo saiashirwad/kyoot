@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { effect, Fail, Kyoot } from "../src/index.ts";
+import { Clock, effect, Fail, Kyoot } from "../src/index.ts";
 import type { Row } from "../src/index.ts";
 
 // Local stand-in for the deleted Var module, built on effect().
@@ -139,6 +139,77 @@ test("Fail.catchTag: handles one tag and re-fails the rest", () => {
   assert.deepEqual(Kyoot.runSync(prog(new NotFound())), { ok: true, value: "recovered" });
   const r = Kyoot.runSync(prog(new Timeout()));
   assert.ok(!r.ok && r.cause._tag === "Fail" && r.cause.error instanceof Timeout);
+});
+
+test("Fail.catchTag: passes on a failure that has no tag to read", () => {
+  for (const error of [null, undefined, "text"]) {
+    const k = Fail.fail(error).pipe(
+      Fail.catchTag("NotFound", () => Kyoot.succeed("recovered")),
+      Fail.run,
+    );
+    assert.deepEqual(Kyoot.runSync(k), { ok: false, cause: { _tag: "Fail", error } });
+  }
+});
+
+const withSleeps = <A, S extends Row>(k: Kyoot<A, S>) =>
+  Kyoot.defer(() => {
+    const slept: number[] = [];
+    return k
+      .pipe(
+        Clock.sleep.handle((ms) => {
+          slept.push(ms);
+        }),
+      )
+      .map((value) => ({ value, slept }));
+  });
+
+test("Fail.retry: a failed attempt is cleaned up before the next one starts", () => {
+  const events: string[] = [];
+  let n = 0;
+  const attempt = Kyoot.gen(function* () {
+    const id = ++n;
+    events.push(`open ${id}`);
+    try {
+      if (id < 3) yield* Fail.fail("busy");
+      return id;
+    } finally {
+      events.push(`close ${id}`);
+    }
+  });
+  const r = Kyoot.runSync(attempt.pipe(Fail.retry({ times: 5 }), Fail.run, withSleeps));
+  assert.deepEqual(r.value, { ok: true, value: 3 });
+  assert.deepEqual(events, ["open 1", "close 1", "open 2", "close 2", "open 3", "close 3"]);
+});
+
+test("Fail.retry: stops at `times`, at a rejected failure, and at a defect", () => {
+  const boom = new Error("boom");
+  let calls = 0;
+  const failing = Kyoot.sync(() => calls++).flatMap(() => Fail.fail("busy"));
+  const run = <S extends Row>(k: Kyoot<unknown, S>) => {
+    calls = 0;
+    const { value, slept } = Kyoot.runSync(k.pipe(Fail.run, withSleeps) as Kyoot<any>);
+    return { exit: value, slept, calls };
+  };
+  const busy = { ok: false, cause: { _tag: "Fail", error: "busy" } };
+  assert.deepEqual(run(failing.pipe(Fail.retry({ times: 2, delay: (n) => 100 * 2 ** n }))), {
+    exit: busy,
+    slept: [100, 200],
+    calls: 3,
+  });
+  assert.deepEqual(run(failing.pipe(Fail.retry({ times: 2, while: (e) => e !== "busy" }))), {
+    exit: busy,
+    slept: [],
+    calls: 1,
+  });
+  const dying = Kyoot.sync(() => {
+    calls++;
+    throw boom;
+  });
+  assert.deepEqual(run(dying.pipe(Fail.retry({ times: 2 }))), {
+    exit: { ok: false, cause: { _tag: "Defect", defect: boom } },
+    slept: [],
+    calls: 1,
+  });
 });
 
 test("Fail.mapError: rewrites the failure", () => {

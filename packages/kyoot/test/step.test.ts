@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { drive } from "../examples/step.ts";
-import { effect, Kyoot } from "../src/index.ts";
+import { effect, Fail, Kyoot } from "../src/index.ts";
 import type { Row } from "../src/index.ts";
 
 const AskId = Symbol("ask");
@@ -159,6 +159,35 @@ test("step: cleanup that performs an effect suspends the cancel for the driver t
   assert.ok(cleanup.key === "tidy");
   assert.deepEqual(cleanup.resume(undefined), { done: true, value: undefined });
   assert.deepEqual(events, ["tidied"]);
+});
+
+test("step: cancel wins over cleanup that fails or aborts into the program's own handler", () => {
+  const StopId = Symbol("stop");
+  const Stop = effect<string, never>()(StopId, "stop");
+  const cancelled = { done: true, value: undefined };
+
+  const failing = Fail.run(Ask("n").pipe(Kyoot.ensuring(Fail.fail("cleanup failed"))));
+  assert.deepEqual(
+    pending(Kyoot.step(failing.flatMap(() => Ask("carried on")))).cancel(),
+    cancelled,
+  );
+  const aborting = Ask("n").pipe(
+    Kyoot.ensuring(Stop("now")),
+    Stop.control(() => Kyoot.succeed(0)),
+  );
+  assert.deepEqual(
+    pending(Kyoot.step(aborting.flatMap(() => Ask("carried on")))).cancel(),
+    cancelled,
+  );
+
+  // A handler that belongs to the cleanup still does its job.
+  const events: unknown[] = [];
+  const recovering = Fail.run(Fail.fail("handled")).map((r) => events.push(r.ok));
+  assert.deepEqual(
+    pending(Kyoot.step(Ask("n").pipe(Kyoot.ensuring(recovering)))).cancel(),
+    cancelled,
+  );
+  assert.deepEqual(events, [false]);
 });
 
 test("step: disposing a pending step cancels it", () => {

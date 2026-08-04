@@ -5,6 +5,15 @@ export type Outcome = "done" | "suspended" | "yielded" | "preempt";
 
 const STALE = "resume used outside the operation it answers";
 
+const notAProgram = (value: unknown) =>
+  new TypeError(`expected a Kyoot program, got ${String(value)}`);
+
+/**
+ * The types promise a program from every callback, but `any` gets through, and the loop would read
+ * a missing one as the end of the run and skip the cleanup.
+ */
+const given = (value: AnyKyoot): AnyKyoot => value ?? raise(notAProgram(value));
+
 interface Frame {
   value?(v: unknown, m: Machine): AnyKyoot | undefined;
   error?(e: unknown, m: Machine): AnyKyoot | undefined;
@@ -36,9 +45,9 @@ class GenFrame implements Frame {
   private step(step: IteratorResult<AnyKyoot, unknown>, m: Machine): AnyKyoot {
     while (!step.done) {
       const yielded = node(step.value);
-      if (yielded._tag !== "pure" || !m.spend()) {
+      if (yielded?._tag !== "pure" || !m.spend()) {
         m.push(this);
-        return step.value;
+        return given(step.value);
       }
       step = this.generator.next(yielded.a);
     }
@@ -114,20 +123,24 @@ class EnsureFrame implements Frame {
 }
 
 class Unwind implements Frame {
+  readonly cancel?: undefined;
   readonly index: number;
-  then: AnyKyoot;
+  readonly then: AnyKyoot;
+  /** The whole program was cancelled, so nothing its cleanup does may bring it back. */
+  readonly final: boolean;
 
-  constructor(index: number, then: AnyKyoot) {
+  constructor(index: number, then: AnyKyoot, final: boolean) {
     this.index = index;
     this.then = then;
+    this.final = final;
   }
 
   value(_: unknown, m: Machine): AnyKyoot {
-    return m.cancelTo(this.index, this.then);
+    return m.cancelTo(this.index, this.then, this.final);
   }
 
   error(e: unknown, m: Machine): AnyKyoot {
-    return m.cancelTo(this.index, raise(e));
+    return m.cancelTo(this.index, raise(e), this.final);
   }
 }
 
@@ -175,7 +188,9 @@ export class Machine {
   }
 
   cancel(budget = Infinity): Outcome {
-    this.current = this.cancelTo(0, unit);
+    // The op a preempted machine was let past is never performed; the cleanup's first op is not it.
+    this.allowNextOp = false;
+    this.current = this.cancelTo(0, unit, true);
     return this.run(budget);
   }
 
@@ -233,13 +248,20 @@ export class Machine {
     return true;
   }
 
-  cancelTo(index: number, then: AnyKyoot): AnyKyoot {
+  cancelTo(index: number, then: AnyKyoot, final = false): AnyKyoot {
     const stack = this.stack;
     while (stack.length > index) {
       const entry = stack.pop()!;
       if (typeof entry === "function" || entry instanceof KyootImpl) continue;
+      if (entry instanceof Unwind && entry.final && !final) {
+        // Cleanup failed or aborted into a handler outside it: finish the cancel instead.
+        final = true;
+        index = entry.index;
+        if (node(then)._tag !== "raise") then = entry.then;
+        continue;
+      }
       if (entry.cancel === undefined) continue;
-      stack.push(new Unwind(index, then));
+      stack.push(new Unwind(index, then, final));
       try {
         const cleanup = entry.cancel(this);
         if (cleanup !== undefined) return cleanup;
@@ -319,6 +341,8 @@ export class Machine {
           }
           case "raise":
             throw n.a;
+          default:
+            throw notAProgram(n);
         }
       } catch (error) {
         this.current = this.fail(error);
@@ -342,7 +366,7 @@ export class Machine {
         v = entry(v);
         continue;
       }
-      if (entry instanceof KyootImpl) return (entry.b as (a: unknown) => AnyKyoot)(v);
+      if (entry instanceof KyootImpl) return given((entry.b as (a: unknown) => AnyKyoot)(v));
       if (entry.value === undefined) continue;
       const next = entry.value(v, this);
       if (next !== undefined) return next;
@@ -386,7 +410,7 @@ export class Machine {
     const mask = new Mask(h, stack.length, this.mask);
     this.mask = mask;
     stack.push(mask);
-    return h.onOp(payload, resumer(mask), skip + 1);
+    return given(h.onOp(payload, resumer(mask), skip + 1));
   }
 
   private resumeAt(k: AnyKyoot): AnyKyoot | undefined {
@@ -396,7 +420,7 @@ export class Machine {
     if (stack[mask.index] !== mask) throw new Error(STALE);
     if (stack.length > mask.index + 1) return this.cancelTo(mask.index + 1, k);
     stack.pop();
-    return n._tag === "resumeWith" ? (n.b as AnyKyoot) : this.deliver(n.b);
+    return n._tag === "resumeWith" ? given(n.b as AnyKyoot) : this.deliver(n.b);
   }
 }
 

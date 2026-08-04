@@ -12,6 +12,8 @@ const ConfirmId = Symbol("confirm");
 const Confirm = effect<string, boolean>()(ConfirmId, "confirm");
 const TidyId = Symbol("tidy");
 const Tidy = effect<string, void>()(TidyId, "tidy");
+const ReportId = Symbol("report");
+const Report = effect<unknown, void>()(ReportId, "report");
 
 // Local stand-ins for the deleted Var/Random modules, built on effect().
 // RandFx shares Random's token, so its handlers answer Random.int/next.
@@ -166,6 +168,89 @@ test("journal: raise is recorded and replayed where the program can catch it", (
   assert.deepEqual(Journal.step(program, restart(journal)), { done: true, value: "caught boom" });
 });
 
+test("journal: a raised Error survives a restart", () => {
+  class Declined extends Error {
+    override readonly name = "Declined";
+    readonly code = 402;
+  }
+  const program = Kyoot.gen(function* () {
+    try {
+      return yield* Ask("pay");
+    } catch (error) {
+      const { name, message, code, cause } = error as Declined;
+      // Asking with the error itself checks that a replayed one still compares equal.
+      yield* Report(error);
+      return [error instanceof Error, name, message, code, (cause as Error).message];
+    }
+  });
+  const journal: Journal.Entry[] = [];
+  const declined = new Declined("no funds", { cause: new Error("bank said no") });
+  const report = pending(pending(Journal.step(program, journal)).raise(declined));
+  const live = (report as any).resume(undefined);
+  assert.deepEqual(live.value, [true, "Declined", "no funds", 402, "bank said no"]);
+  assert.deepEqual(Journal.step(program, restart(journal)), live);
+});
+
+test("journal: an Error field that JSON can't hold is dropped, not fatal to the journal", () => {
+  const socket: { self?: unknown } = {};
+  socket.self = socket;
+  const reset = Object.assign(new Error("reset"), { code: "ECONNRESET", socket, bytes: 5n });
+  const program = Kyoot.gen(function* () {
+    try {
+      return yield* Ask("read");
+    } catch (error) {
+      return `${(error as Error).message} ${(error as { code: string }).code}`;
+    }
+  });
+  const journal: Journal.Entry[] = [];
+  const live = pending(Journal.step(program, journal)).raise(reset);
+  assert.deepEqual(live, { done: true, value: "reset ECONNRESET" });
+  assert.deepEqual(Journal.step(program, restart(journal)), live);
+});
+
+test("journal: changing a payload or an answer later does not rewrite what was recorded", () => {
+  const ChatId = Symbol("chat");
+  const Chat = effect<{ readonly history: string[] }, { text: string; reads: number }>()(
+    ChatId,
+    "chat",
+  );
+  const program = Kyoot.gen(function* () {
+    const history: string[] = [];
+    while (history.length < 3) {
+      const reply = yield* Chat({ history });
+      reply.reads++;
+      history.push(`${reply.text}${reply.reads}`);
+    }
+    return history;
+  });
+  let journal: Journal.Entry[] = [];
+  let s: any = Journal.step(program, journal);
+  for (const text of ["a", "b", "c"]) {
+    s = s.resume({ text, reads: 0 });
+    // Replaying in memory first, then saving, is what a request handler does.
+    assert.deepEqual(Journal.step(program, journal).done, s.done);
+    journal = restart(journal);
+    s = Journal.step(program, journal);
+  }
+  assert.deepEqual(s, { done: true, value: ["a1", "b1", "c1"] });
+  assert.deepEqual(
+    journal.map((e) => [e.payload, e.kind === "resume" && e.value]),
+    [
+      [{ history: [] }, { text: "a", reads: 0 }],
+      [{ history: ["a1"] }, { text: "b", reads: 0 }],
+      [{ history: ["a1", "b1"] }, { text: "c", reads: 0 }],
+    ],
+  );
+});
+
+test("journal: a payload with a bigint in it is compared, not called a divergence", () => {
+  const pay = (cents: bigint) => Report({ cents }).map(() => "paid");
+  const journal: Journal.Entry[] = [];
+  pending(Journal.step(pay(5n), journal)).resume(undefined);
+  assert.deepEqual(Journal.step(pay(5n), journal), { done: true, value: "paid" });
+  assert.throws(() => Journal.step(pay(6n), journal), Journal.Diverged);
+});
+
 test("journal: handler state inside the program is rebuilt by replay", () => {
   const Count = makeVar<number>("count");
   const program = Kyoot.gen(function* () {
@@ -189,6 +274,32 @@ test("journal: a program that asks something else than recorded throws Diverged"
   assert.throws(
     () => Journal.step(changed, restart(journal)),
     (e) => e instanceof Journal.Diverged && e.index === 0,
+  );
+});
+
+test("journal: a replay that gives up runs the program's cleanup and keeps its own error", () => {
+  let closed = 0;
+  const program = Ask("pen").pipe(Kyoot.ensuring(Kyoot.sync(() => closed++)));
+  const journal: Journal.Entry[] = [{ key: "ask", payload: "book", kind: "resume", value: "12" }];
+  assert.throws(() => Journal.step(program, journal), Journal.Diverged);
+  assert.equal(closed, 1);
+  const same = () => {
+    throw new Error("bad comparison");
+  };
+  assert.throws(() => Journal.step(program, journal, { same }), /bad comparison/);
+  assert.equal(closed, 2);
+
+  const broken = new Error("cleanup broke");
+  const throwing = Ask("pen").pipe(
+    Kyoot.ensuring(
+      Kyoot.sync(() => {
+        throw broken;
+      }),
+    ),
+  );
+  assert.throws(
+    () => Journal.step(throwing, journal),
+    (e) => e instanceof Journal.Diverged && e.cause === broken,
   );
 });
 

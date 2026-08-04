@@ -94,12 +94,15 @@ interface FiberState {
   readonly session: Session<Exit<unknown, unknown, Interrupted>>;
   readonly parent: FiberState | undefined;
   readonly children: Set<FiberState>;
-  readonly joiners: Array<{ readonly fiber: FiberState; readonly answer: "exit" | "void" }>;
+  readonly joiners: Set<FiberState>;
   status: Status;
   next: Answer | { readonly kind: "start" };
+  /** The handled op this fiber stopped in front of. It runs, and is logged, on the next turn. */
+  reached: { readonly key: PropertyKey; readonly payload: unknown } | undefined;
   interrupting: boolean;
   until: number;
   waitingOn: FiberState | undefined;
+  waitingFor: "exit" | "void";
   exit: Exit<unknown, unknown, Interrupted> | undefined;
 }
 
@@ -143,12 +146,14 @@ function simulate<A, S extends Row>(
       session,
       parent,
       children: new Set(),
-      joiners: [],
+      joiners: new Set(),
       status: "runnable",
       next: { kind: "start" },
+      reached: undefined,
       interrupting: false,
       until: 0,
       waitingOn: undefined,
+      waitingFor: "void",
       exit: undefined,
     };
     fibers.push(f);
@@ -168,8 +173,8 @@ function simulate<A, S extends Row>(
     f.status = "done";
     log(f, `done: ${showExit(f.exit!)}`);
     for (const j of f.joiners) {
-      if (j.fiber.status === "joining" && j.fiber.waitingOn === f) {
-        schedule(j.fiber, { kind: "resume", value: j.answer === "exit" ? f.exit : undefined });
+      if (j.status === "joining" && j.waitingOn === f) {
+        schedule(j, { kind: "resume", value: j.waitingFor === "exit" ? f.exit : undefined });
       }
     }
     const parent = f.parent;
@@ -188,16 +193,8 @@ function simulate<A, S extends Row>(
   const requestInterrupt = (t: FiberState) => {
     if (t.interrupting || t.status === "done" || t.status === "draining") return;
     t.interrupting = true;
-    if (t.next.kind === "start") {
-      runnable.splice(runnable.indexOf(t), 1);
-      finish(t, INTERRUPTED);
-      return;
-    }
-    if (t.status === "running") {
-      t.next = { kind: "cancel" };
-      return;
-    }
     if (t.status === "runnable") runnable.splice(runnable.indexOf(t), 1);
+    if (!t.session.started) return finish(t, INTERRUPTED);
     schedule(t, { kind: "cancel" });
   };
 
@@ -207,7 +204,8 @@ function simulate<A, S extends Row>(
     }
     f.status = "joining";
     f.waitingOn = target;
-    target.joiners.push({ fiber: f, answer });
+    f.waitingFor = answer;
+    target.joiners.add(f);
   };
 
   const fiberOf = (handle: Fiber<unknown, unknown> | undefined) => {
@@ -240,17 +238,22 @@ function simulate<A, S extends Row>(
       case INTERRUPT_ID: {
         const target = payload === undefined ? f : fiberOf(payload as Fiber<unknown, unknown>);
         log(f, `interrupt ${target.handle.name}`);
-        if (target === f) {
-          requestInterrupt(f);
-          return schedule(f, f.next);
+        if (target !== f) {
+          requestInterrupt(target);
+          return join(f, target, "void");
         }
-        requestInterrupt(target);
-        return join(f, target, "void");
+        // Without a payload this is a join that has no value to give, so it must never return.
+        if (f.interrupting && payload !== undefined) {
+          return schedule(f, { kind: "resume", value: undefined });
+        }
+        f.interrupting = true;
+        return schedule(f, { kind: "cancel" });
       }
       case YIELD_ID:
         return schedule(f, { kind: "resume", value: undefined });
       case SLEEP_ID: {
-        const ms = Math.max(0, payload as number);
+        // NaN would never come due, and the clock would look for the next sleeper forever.
+        const ms = Math.max(0, payload as number) || 0;
         f.status = "sleeping";
         f.until = now + ms;
         f.next = { kind: "resume", value: undefined };
@@ -273,7 +276,12 @@ function simulate<A, S extends Row>(
 
   const advance = (f: FiberState) => {
     f.status = "running";
-    const next = f.next;
+    const { next, reached } = f;
+    f.reached = undefined;
+    if (reached !== undefined && next.kind === "continue") {
+      const { key, payload } = reached;
+      log(f, `${nameOfKey(key)}${payload === undefined ? "" : ` ${show(payload)}`}`);
+    }
     let t: Turn<Exit<unknown, unknown, Interrupted>>;
     try {
       t = next.kind === "start" ? f.session.start() : f.session.turn(next);
@@ -282,7 +290,7 @@ function simulate<A, S extends Row>(
     }
     if (t.outcome === "done") return finish(f, t.value);
     if (t.outcome === "preempted") {
-      log(f, `${nameOfKey(t.key)}${t.payload === undefined ? "" : ` ${show(t.payload)}`}`);
+      f.reached = t;
       return schedule(f, { kind: "continue" });
     }
     if (t.outcome === "yielded") return schedule(f, { kind: "continue" });
@@ -345,11 +353,13 @@ export const showTime = (ms: number): string => {
   return h > 0 ? `${h}h${String(m).padStart(2, "0")}m${ss}` : `${m}m${ss}`;
 };
 
-const show = (v: unknown): string => {
+const show = (v: unknown, outer: ReadonlyArray<unknown> = []): string => {
   if (v instanceof Error) return v.message;
+  if (outer.includes(v)) return "[Circular]";
   if (typeof v === "object" && v !== null && "_tag" in v && Object.keys(v).length <= 2) {
-    const rest = Object.entries(v).filter(([k]) => k !== "_tag");
-    return rest.length === 0 ? String(v._tag) : `${String(v._tag)}(${show(rest[0]![1])})`;
+    const [rest] = Object.entries(v).filter(([k]) => k !== "_tag");
+    const tag = String(v._tag);
+    return rest === undefined ? tag : `${tag}(${show(rest[1], [...outer, v])})`;
   }
   const text = typeof v === "function" ? "<function>" : jsonShow(v);
   return text.length > 60 ? `${text.slice(0, 57)}...` : text;
@@ -377,10 +387,13 @@ export const format = (
   options: { readonly collapse?: boolean } = {},
 ): string => {
   const { collapse = true } = options;
-  const width = Math.max(0, ...trace.map((e) => e.fiber.length));
+  // Not Math.max(...lengths): a long trace has more events than a call can take arguments.
+  const longest = (texts: ReadonlyArray<string>) =>
+    texts.reduce((n, s) => Math.max(n, s.length), 0);
+  const width = longest(trace.map((e) => e.fiber));
   const timed = trace.some((e) => e.time > 0);
   const times = trace.map((e) => (timed ? showTime(e.time) : ""));
-  const tw = Math.max(0, ...times.map((t) => t.length));
+  const tw = longest(times);
   return trace
     .map((e, i) => {
       const same = collapse && i > 0 && trace[i - 1]!.fiber === e.fiber;

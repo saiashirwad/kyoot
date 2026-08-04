@@ -232,6 +232,29 @@ test("a throw inside a gen body is a defect", () => {
   );
 });
 
+test("a callback that returns no program raises, instead of hanging or ending the run", () => {
+  const events: string[] = [];
+  for (const value of [undefined, null, 5, "text"]) {
+    const k = Kyoot.succeed(1)
+      .flatMap((() => value) as never)
+      .pipe(Kyoot.ensuring(Kyoot.sync(() => events.push("cleanup"))));
+    assert.throws(() => Kyoot.runSync(k as never), {
+      name: "TypeError",
+      message: `expected a Kyoot program, got ${value}`,
+    });
+  }
+  assert.equal(events.length, 4);
+
+  const yields = Kyoot.gen(function* () {
+    try {
+      yield 5 as never;
+    } catch (error) {
+      return (error as Error).message;
+    }
+  });
+  assert.equal(Kyoot.runSync(yields), "expected a Kyoot program, got 5");
+});
+
 test("runSync on an unhandled effect fails loudly at runtime", () => {
   const k = makeOp("nope", undefined);
   assert.throws(

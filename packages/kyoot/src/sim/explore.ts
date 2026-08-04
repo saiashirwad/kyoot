@@ -95,7 +95,8 @@ export function shrink<A, S extends Row>(
       ...options,
       seed: failing.seed,
       strategy: guided(pins, used),
-      maxSteps: Math.max(failing.steps, 1),
+      // Turns taken, not `steps`: a run that hit the limit counts the turn it was refused as well.
+      maxSteps: Math.max(failing.schedule.length, 1),
     });
     const fails = verdictOf(check, result) !== true;
     tried.set(key, fails ? result : undefined);

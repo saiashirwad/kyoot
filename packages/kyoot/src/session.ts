@@ -1,5 +1,5 @@
-import { FAIL_ID, type AnyKyoot, type OnOp } from "./core.ts";
-import { Result } from "./fail.ts";
+import type { AnyKyoot, OnOp } from "./core.ts";
+import * as Fail from "./fail.ts";
 import { Machine, type Outcome } from "./machine.ts";
 
 export type Answer =
@@ -18,6 +18,7 @@ export type Turn<A> =
 export interface SessionOptions {
   readonly budget?: number;
   readonly preempt?: boolean;
+  /** Finish with an Exit, exactly as if the program ended in `Fail.run`. */
   readonly collectExit?: boolean;
 }
 
@@ -36,7 +37,7 @@ export function openSession<A>(
 export function openSession<A>(
   program: AnyKyoot,
   options: SessionOptions & { readonly collectExit: true },
-): Session<Result<unknown, A>>;
+): Session<Fail.Result<unknown, A>>;
 export function openSession<A>(program: AnyKyoot, options: SessionOptions = {}): Session<any> {
   return new MachineSession<A>(program, options);
 }
@@ -47,15 +48,11 @@ class MachineSession<A> implements Session<A> {
   private readonly machine = new Machine();
   private readonly program: AnyKyoot;
   private readonly budget: number;
-  private readonly collectExit: boolean;
   private state: State = "new";
-  private pendingFail: unknown = undefined;
-  private hasPendingFail = false;
 
   constructor(program: AnyKyoot, options: SessionOptions) {
-    this.program = program;
+    this.program = options.collectExit ? Fail.run(program) : program;
     this.budget = options.budget ?? Infinity;
-    this.collectExit = options.collectExit ?? false;
     this.machine.preempt = options.preempt ?? false;
   }
 
@@ -122,40 +119,20 @@ class MachineSession<A> implements Session<A> {
   }
 
   private settle(outcome: Outcome): Turn<A> {
-    let o = outcome;
-    while (true) {
-      if (o === "done") {
+    const { key, payload, value } = this.machine;
+    switch (outcome) {
+      case "done":
         this.state = "done";
-        const value = this.collectExit
-          ? this.hasPendingFail
-            ? Result.fail(this.pendingFail)
-            : Result.ok(this.machine.value)
-          : this.machine.value;
         return { outcome: "done", value: value as A };
-      }
-      if (o === "yielded") {
+      case "yielded":
         this.state = "yielded";
         return { outcome: "yielded" };
-      }
-      const key = this.machine.key;
-      const payload = this.machine.payload;
-      if (o === "preempt") {
+      case "preempt":
         this.state = "preempted";
         return { outcome: "preempted", key, payload };
-      }
-      if (this.collectExit && !this.hasPendingFail && key === FAIL_ID) {
-        this.pendingFail = payload;
-        this.hasPendingFail = true;
-        try {
-          o = this.machine.cancel(this.budget);
-        } catch (error) {
-          this.state = "done";
-          throw error;
-        }
-        continue;
-      }
-      this.state = "suspended";
-      return { outcome: "suspended", key, payload };
+      case "suspended":
+        this.state = "suspended";
+        return { outcome: "suspended", key, payload };
     }
   }
 }

@@ -143,6 +143,135 @@ test("sim: interrupt runs finalizers, including effects inside them, then join r
   }
 });
 
+test("sim: interrupting a fiber that waits on another runs its cleanup and drops no one else", () => {
+  const program = withNotes(
+    Kyoot.gen(function* () {
+      const slow = yield* Fiber.fork(Clock.sleep(50));
+      const waiter = yield* Fiber.fork(
+        Fiber.join(slow).pipe(Kyoot.ensuring(Note("waiter cleaned up"))),
+      );
+      yield* Clock.sleep(1);
+      const bystander = yield* Fiber.fork(Fiber.yieldNow.flatMap(() => Note("bystander ran")));
+      yield* Fiber.interrupt(waiter);
+      yield* Fiber.join(bystander);
+    }),
+  );
+  for (let seed = 0; seed < 20; seed++) {
+    const r = Sim.run(program, { seed });
+    assert.ok(r.exit.ok, Sim.showExit(r.exit));
+    assert.deepEqual([...r.exit.value.seen].sort(), ["bystander ran", "waiter cleaned up"]);
+  }
+});
+
+test("sim: joining an interrupted fiber never returns, not even during cleanup", () => {
+  const program = withNotes(
+    Kyoot.gen(function* () {
+      const gone = yield* Fiber.fork(Clock.sleep(1_000));
+      yield* Fiber.interrupt(gone);
+      const f = yield* Fiber.fork(
+        Kyoot.gen(function* () {
+          try {
+            yield* Clock.sleep(1_000);
+          } finally {
+            yield* Note("cleanup");
+            yield* Fiber.join(gone);
+            yield* Note("unreachable");
+          }
+        }),
+      );
+      yield* Clock.sleep(1);
+      yield* Fiber.interrupt(f);
+    }),
+  );
+  const r = Sim.run(program, { seed: 0 });
+  assert.ok(r.exit.ok);
+  assert.deepEqual(r.exit.value.seen, ["cleanup"]);
+});
+
+test("sim: a fiber interrupted while it interrupts another can still wait for that exit", () => {
+  const exits: unknown[] = [];
+  const program = Kyoot.gen(function* () {
+    const slow = yield* Fiber.fork(Clock.sleep(1_000).pipe(Kyoot.ensuring(Clock.sleep(100))));
+    yield* Clock.sleep(1);
+    const f = yield* Fiber.fork(
+      Kyoot.gen(function* () {
+        try {
+          yield* Fiber.interrupt(slow);
+        } finally {
+          exits.push(yield* Fiber.wait(slow));
+        }
+      }),
+    );
+    yield* Clock.sleep(1);
+    yield* Fiber.interrupt(f);
+  });
+  Sim.run(program, { seed: 0 });
+  assert.deepEqual(exits, [{ ok: false, cause: { _tag: "Interrupted" } }]);
+});
+
+test("sim: an interrupted fiber stays interrupted when its cleanup fails", () => {
+  const flaky = Clock.sleep(1_000).pipe(Kyoot.ensuring(Fail.fail("cleanup failed")));
+  const program = withNotes(
+    Kyoot.gen(function* () {
+      const f = yield* Fiber.fork(Fail.run(flaky).flatMap(() => Note("carried on")));
+      yield* Clock.sleep(1);
+      yield* Fiber.interrupt(f);
+      return yield* Fiber.wait(f);
+    }),
+  );
+  const r = Sim.run(program, { seed: 0 });
+  assert.ok(r.exit.ok);
+  assert.deepEqual(r.exit.value, {
+    value: { ok: false, cause: { _tag: "Interrupted" } },
+    seen: [],
+  });
+});
+
+test("sim: a fiber whose cleanup fails or aborts ends the way Fail.run would end it", () => {
+  const StopId = Symbol("stop");
+  const Stop = effect<void, never>()(StopId, "stop");
+  const failing = <S extends Row>(cleanup: Kyoot<unknown, S>) =>
+    Fail.fail("body").pipe(Kyoot.ensuring(cleanup));
+  const twice = failing(Fail.fail("cleanup"));
+  assert.deepEqual(Sim.run(twice, { seed: 0 }).exit, Kyoot.runSync(Fail.run(twice)));
+  const aborted = failing(Stop()).pipe(Stop.control(() => Kyoot.succeed("stopped")));
+  assert.deepEqual(Sim.run(aborted, { seed: 0 }).exit, { ok: true, value: "stopped" });
+});
+
+test("sim: the trace shows handled effects as they run, and only those that do", () => {
+  const program = (ran: string[]) =>
+    Kyoot.gen(function* () {
+      const f = yield* Fiber.fork(
+        worker("f", 2).pipe(Kyoot.ensuring(Note("cleanup").flatMap(() => Note("cleaned")))),
+      );
+      yield* worker("main", 2);
+      yield* Fiber.interrupt(f);
+    }).pipe(
+      Note.handle((s) =>
+        Kyoot.sync(() => {
+          ran.push(s);
+        }),
+      ),
+    );
+  for (let seed = 0; seed < 100; seed++) {
+    const ran: string[] = [];
+    const { trace } = Sim.run(program(ran), { seed });
+    const shown = trace.map((e) => e.what).filter((what) => what.startsWith("io/note"));
+    assert.deepEqual(
+      shown,
+      ran.map((s) => `io/note "${s}"`),
+    );
+  }
+});
+
+test("sim: a sleep of NaN wakes at once instead of hanging the clock", () => {
+  const r = Sim.run(
+    Clock.sleep(Number.NaN).flatMap(() => Clock.now),
+    { seed: 0 },
+  );
+  assert.deepEqual(r.exit, { ok: true, value: 0 });
+});
+
 test("sim: when a fiber ends, its unfinished children are interrupted before it counts as done", () => {
   const guarded = (name: string) =>
     Kyoot.gen(function* () {
@@ -636,6 +765,27 @@ test("shrink: a run that passes the check is returned unchanged", () => {
   const ok = Sim.run(lost, { seed: 0 });
   const shrunk = Sim.shrink(lost, ok, { check: () => false as boolean });
   assert.equal(shrunk.after.steps, ok.steps);
+});
+
+test("shrink: a livelock keeps its length and loses the preemptions it doesn't need", () => {
+  const spin = Kyoot.gen(function* () {
+    while (true) yield* Fiber.yieldNow;
+  });
+  const found = Sim.explore(Fiber.all([spin, spin]), { seeds: 1, maxSteps: 50 });
+  assert.ok(!found.ok && found.shrunk !== undefined);
+  assert.ok(found.shrunk.before.preemptions > 0);
+  assert.deepEqual(found.shrunk.after, { steps: found.shrunk.before.steps, preemptions: 0 });
+});
+
+test("format: a trace can have more events than a call can take arguments", () => {
+  const trace = Array.from({ length: 200_000 }, () => ({ time: 1, fiber: "main", what: "tick" }));
+  assert.equal(Sim.format(trace).split("\n").length, trace.length);
+});
+
+test("format: an error that contains itself is shown once", () => {
+  const error: { readonly _tag: "Loop"; self?: unknown } = { _tag: "Loop" };
+  error.self = error;
+  assert.equal(Sim.showExit(Sim.run(Fail.fail(error), { seed: 0 }).exit), "fail Loop([Circular])");
 });
 
 test("format: a fiber's consecutive events share one name", () => {

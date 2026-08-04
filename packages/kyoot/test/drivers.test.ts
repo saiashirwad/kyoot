@@ -17,27 +17,22 @@ const reply = (question: number) =>
 
 type AnyProgram = Kyoot<any, any>;
 
-interface Options {
-  /** Done to every part of the program. */
-  readonly around?: (part: AnyProgram) => AnyProgram;
-  readonly cleanupThrows?: boolean;
-}
-
 /** A random program that notes what it does in `log`. */
 const randomProgram = (
   random: () => number,
   log: string[],
-  { around = (part) => part, cleanupThrows = true }: Options,
+  /** Done to every part of the program. */
+  around = (part: AnyProgram) => part,
 ): AnyProgram => {
   let id = 0;
   const note = (what: string) => void log.push(what);
   const pick = (options: ReadonlyArray<() => AnyProgram>) =>
     around(options[Math.floor(random() * options.length)]!());
 
-  const build = (depth: number, inCleanup = false): AnyProgram => {
+  const build = (depth: number): AnyProgram => {
     const n = ++id;
-    const throws = () => {
-      if (cleanupThrows || !inCleanup) throw `threw ${n}`;
+    const throws = (): never => {
+      throw `threw ${n}`;
     };
     if (depth === 0) {
       return pick([
@@ -48,12 +43,10 @@ const randomProgram = (
         () => Host.stop(n),
       ]);
     }
-    const a = build(depth - 1, inCleanup);
-    const b = build(depth - 1, inCleanup);
-    const cleanup = build(depth - 1, true);
+    const [a, b] = [build(depth - 1), build(depth - 1)];
     return pick([
       () => a.flatMap(() => b),
-      () => a.pipe(Kyoot.ensuring(() => (note(`ensuring ${n}`), cleanup))),
+      () => a.pipe(Kyoot.ensuring(() => (note(`ensuring ${n}`), b))),
       () => a.pipe(Kyoot.catchDefect((defect) => (note(`${defect} caught`), b))),
       () => a.pipe(Fail.catchAll((error) => (note(`${error} caught`), b))),
       () => Fail.run(a).flatMap((exit) => (note(`${n} ok: ${exit.ok}`), b)),
@@ -64,7 +57,7 @@ const randomProgram = (
         ),
       () =>
         a.pipe(Host.ask.handle((question) => (note(`passing ${question}`), Host.ask(question)))),
-      () => a.pipe(Host.ask.handle((question) => (throws(), question))),
+      () => a.pipe(Host.ask.handle(throws)),
       () => a.pipe(Host.stop.control((reason) => (note(`stopped by ${reason}`), b))),
       () =>
         Kyoot.gen(function* () {
@@ -74,7 +67,7 @@ const randomProgram = (
             note(`${error} caught in ${n}`);
           } finally {
             note(`finally ${n}`);
-            yield* cleanup;
+            yield* b;
           }
         }),
     ]);
@@ -85,10 +78,10 @@ const randomProgram = (
 type Asks = OpsOf<typeof Host.ask>;
 
 /** The same program every time it is run. It ends with its exit and its log. */
-const programOf = (seed: number, options: Options = {}): Kyoot<unknown, Asks> =>
+const programOf = (seed: number, around?: (part: AnyProgram) => AnyProgram): Kyoot<unknown, Asks> =>
   Kyoot.defer(() => {
     const log: string[] = [];
-    return randomProgram(prng(seed), log, options)
+    return randomProgram(prng(seed), log, around)
       .pipe(
         Host.stop.control((reason) => `stopped by ${reason}`),
         Fail.run,
@@ -145,12 +138,9 @@ test("a random program does the same if parts of it run in fibers that it joins 
       forks++;
       return Fiber.fork(part).flatMap(Fiber.join);
     };
-    // An error in the cleanup after a failure comes out where the failure is caught, and a fiber
-    // catches its own. So then it is the join that throws, which something can catch before that.
-    const cleanupThrows = false;
-    const expected = Kyoot.runSync(answered(programOf(seed, { cleanupThrows })));
+    const expected = Kyoot.runSync(answered(programOf(seed)));
     seen.add(JSON.stringify(expected));
-    const inFibers = answered(programOf(seed, { cleanupThrows, around }));
+    const inFibers = answered(programOf(seed, around));
     const { exit } = Sim.run(inFibers as Kyoot<unknown>, { seed });
     assert.deepEqual(exit, { ok: true, value: expected }, `seed ${seed}`);
   }

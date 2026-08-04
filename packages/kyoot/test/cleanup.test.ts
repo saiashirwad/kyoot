@@ -123,6 +123,69 @@ test("an error in cleanup comes after the rest of it, and the last one is what i
   assert.deepEqual(log, ["inner", "outer"]);
 });
 
+test("whatever a program was doing, what its cleanup does comes in the place of that", () => {
+  const bodies = {
+    "a value": Kyoot.succeed("done"),
+    "an error": die(new Error("first")),
+    "a failure": Fail.fail("no"),
+    "the end of the program": Ask.stop("stopped"),
+  };
+  type Body = Kyoot<string, any>;
+  const throws = () => {
+    throw boom;
+  };
+  const cleanups: Record<string, (body: Body) => Body> = {
+    "an error that is caught further out": (body) =>
+      closing(body, throws).pipe(Kyoot.catchDefect((error) => (error as Error).message)),
+    "an error that is caught in the same generator": (body) =>
+      Kyoot.gen(function* () {
+        try {
+          try {
+            return yield* body;
+          } finally {
+            throws();
+          }
+        } catch (error) {
+          return (error as Error).message;
+        }
+      }),
+    "a failure": (body) =>
+      closing(body, () => Fail.fail("boom")).pipe(Fail.catchAll((error) => `${error}`)),
+    "a return": (body) =>
+      Kyoot.gen(function* () {
+        try {
+          yield* body;
+        } finally {
+          // oxlint-disable-next-line no-unsafe-finally -- That this works is the point.
+          return "boom";
+        }
+      }),
+  };
+  for (const [did, body] of Object.entries<Body>(bodies)) {
+    for (const [does, clean] of Object.entries(cleanups)) {
+      const program = clean(body)
+        .map((value) => `${value}, and went on`)
+        .pipe(
+          Ask.stop.control((reason) => reason),
+          Fail.orThrow,
+        );
+      assert.equal(Kyoot.runSync(program as Kyoot<string>), "boom, and went on", `${did}, ${does}`);
+    }
+  }
+});
+
+test("a cancelled program is over, so it can't catch what its cleanup throws", () => {
+  const log: string[] = [];
+  const program = closing(Ask.hold(), () => {
+    throw boom;
+  }).pipe(Kyoot.catchDefect(() => log.push("caught")));
+  assert.throws(
+    () => pending(Kyoot.step(program)).cancel(),
+    (e) => e === boom,
+  );
+  assert.deepEqual(log, []);
+});
+
 test("a missing handler is what gets reported, with what the cleanup threw as its cause", () => {
   const program: Kyoot<unknown, any> = closing(Ask.missing(), () => {
     throw boom;

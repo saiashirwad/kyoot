@@ -3,7 +3,7 @@ import type { OpsOf } from "../effect.ts";
 import * as Fail from "../fail.ts";
 import type { Exit, Interrupted } from "../fail.ts";
 import type { Fiber, FiberExit, FiberOps } from "../fiber.ts";
-import { CANCEL, Machine, type MachineOps, type Place, type Turn } from "../machine.ts";
+import { CANCEL, Machine, type MachineOps, type Place, type Scope, type Turn } from "../machine.ts";
 import { install, Raise, raise, succeed, type AnyKyoot, type Kyoot } from "../program.ts";
 import type { Random } from "../random.ts";
 import type { FailOp, FailureOf, Only, Row } from "../row.ts";
@@ -103,8 +103,9 @@ export function run<A, S extends Row>(
     parent?: FiberState,
     place: Place = { scopes: [], cleanup: undefined },
   ): FiberState => {
-    const body = place.scopes.reduce((k, scope) => install(scope.handlers, scope)(k), program);
-    const machine = new Machine<Exit<unknown, unknown>>(Fail.run(body), { preempt: true });
+    const inherit = (k: AnyKyoot, scope: Scope) => install(scope.handlers, scope)(k);
+    const body = place.scopes.reduce(inherit, Fail.run(program));
+    const machine = new Machine<Exit<unknown, unknown>>(body, { preempt: true });
     const f: FiberState = {
       handle: { id: fibers.length, name },
       machine,

@@ -170,9 +170,15 @@ export const end = (scope: Scope, k: unknown): AnyKyoot => program((m) => m.unwi
 
 export const halt: AnyKyoot = program((m) => m.halt());
 
+/** What a generator returns when it is abandoned, unless something in it returns first. */
+const ABANDONED = Symbol("abandoned");
+
 const generate = (generator: Generator<unknown, unknown, unknown>): AnyKyoot => {
+  let abandoned = false;
   const after = (step: IteratorResult<unknown, unknown>, m: Machine) => {
-    if (step.done) return succeed(step.value);
+    if (step.done) {
+      return abandoned && step.value !== ABANDONED ? m.recover(step.value) : succeed(step.value);
+    }
     m.stack.push(frame);
     return step.value;
   };
@@ -180,7 +186,10 @@ const generate = (generator: Generator<unknown, unknown, unknown>): AnyKyoot => 
     value: (value, m) => after(generator.next(value), m),
     error: (error, m) => after(generator.throw(error), m),
     // Runs the `finally` blocks it is in. Those may perform effects too.
-    cancel: (m) => after(generator.return(undefined), m),
+    cancel: (m) => {
+      abandoned = true;
+      return after(generator.return(ABANDONED), m);
+    },
   };
   return program((m) => after(generator.next(), m));
 };

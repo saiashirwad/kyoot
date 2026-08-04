@@ -158,27 +158,25 @@ test("a fiber can't outlive a control that it was forked in, but it can outlive 
 });
 
 test("ending a program waits for the cleanup that is running in it", () => {
-  /** A fiber ends the program after 2ms, when that is cleaning up already. */
+  /** Another fiber ends the program after 2ms, when this is cleaning up already. */
   const endedLate = <A, S extends Row>(main: Kyoot<A, S>) =>
-    logged(
-      Fiber.fork(Clock.sleep(2).flatMap(() => Ask.name()))
-        .flatMap(() => guarded("main", main))
-        .flatMap(() => write("never"))
-        .pipe(stopped, Fail.run),
-    );
-  const ends = {
-    "a value": [Kyoot.succeed(1), { ok: true, value: "stopped" }],
-    // That was going further already.
-    "a failure": [Fail.fail("no"), { ok: false, cause: { _tag: "Fail", error: "no" } }],
-    "an error": [
-      Kyoot.defer((): never => {
-        throw boom;
-      }),
-      { ok: false, cause: { _tag: "Defect", defect: boom } },
-    ],
+    Fiber.fork(Clock.sleep(2).flatMap(() => Ask.name()))
+      .flatMap(() => guarded("main", main))
+      .flatMap(() => write("never"));
+  const dies = Kyoot.defer((): never => {
+    throw boom;
+  });
+  const fails = endedLate(Fail.fail("no"));
+  const programs = {
+    "a value": [endedLate(Kyoot.succeed(1)), { ok: true, value: "stopped" }],
+    "an error": [endedLate(dies), { ok: false, cause: { _tag: "Defect", defect: boom } }],
+    // Whoever catches this failure is outside the program, so it is on its way further already.
+    "a failure": [fails, { ok: false, cause: { _tag: "Fail", error: "no" } }],
+    // This one goes to whoever joins the fiber, and that is in the program.
+    "a failure of a fiber": [Fiber.fork(fails).flatMap(Fiber.join), { ok: true, value: "stopped" }],
   } as const;
-  for (const [name, [main, exit]] of Object.entries(ends)) {
-    const { value, log, now } = endedLate(main as Kyoot<unknown>);
+  for (const [name, [program, exit]] of Object.entries(programs)) {
+    const { value, log, now } = logged((program as typeof fails).pipe(stopped, Fail.run));
     assert.deepEqual([value, log, now], [exit, ["main cleaned up"], 5], name);
   }
 });

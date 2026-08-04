@@ -31,7 +31,10 @@ export interface Exit {
   readonly then: unknown;
   /** Set if it leads out of the fiber: the scope around the fork that it ends. */
   readonly scope?: Scope | undefined;
-  /** Set for a cancel. Otherwise the cleanup on the way can still choose another exit. */
+  /**
+   * Set for a cancel. Otherwise the cleanup on the way has the last word, like a `finally` does. It
+   * can throw, fail or take another exit, and then that is what happens in place of this.
+   */
   readonly final?: boolean;
 }
 
@@ -129,7 +132,7 @@ export class CleaningUp implements Frame {
   }
 
   error(error: unknown, m: Machine): unknown {
-    return m.unwind({ ...this.exit, then: raise(error) });
+    return this.exit.final ? m.unwind({ ...this.exit, then: raise(error) }) : raise(error);
   }
 }
 
@@ -181,7 +184,7 @@ export class Machine<A = unknown> implements Disposable {
       this.startCleanup(exit);
       return true;
     }
-    if (exit.index < busy.exit.index) {
+    if (exit.final || exit.index < busy.exit.index) {
       // An error that it is on its way out with is not lost.
       const { then } = busy.exit;
       busy.exit = then instanceof Raise ? { ...exit, then } : exit;
@@ -267,13 +270,19 @@ export class Machine<A = unknown> implements Disposable {
     while (this.stack.length > exit.index) {
       const frame = this.pop()!;
       if (frame.cancel !== undefined) return this.cleanUp(frame.cancel, exit);
-      // The cleanup of a cancel can't change where it leads, but it can throw.
+      // A cancelled program is over, wherever its cleanup goes. That can only make it throw.
       if (frame instanceof CleaningUp && frame.exit.final) {
         exit = exit.then instanceof Raise ? { ...frame.exit, then: exit.then } : frame.exit;
       }
     }
     const { scope, then } = exit;
     return scope === undefined ? then : perform("fiber/leave", { scope, then });
+  }
+
+  /** The cleanup of a generator caught an error and went on, so it ended with a value after all. */
+  recover(value: unknown): unknown {
+    const { exit } = this.pop() as CleaningUp;
+    return exit.final ? this.unwind(exit) : succeed(value);
   }
 
   /** Stops the fiber. If it is on its way out, then only the cleanup stops, and it goes on with that. */

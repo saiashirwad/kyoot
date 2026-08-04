@@ -1,10 +1,19 @@
 # kyoot
 
-Algebraic effects for TypeScript, in about 1,900 lines and without dependencies.
+An experiment with algebraic effects in TypeScript.
 
-A program says what it needs. Handlers decide what that means. The types keep track of what nobody has decided yet.
+This is a research project, and mostly a fun one. I'm a happy user of [Effect](https://effect.website), and kyoot isn't meant to replace it. It's a place to mess around with new ideas for effect systems, and to see where they go. All of it is about 1,900 lines without dependencies, so you can read the whole thing.
 
-## What is that good for?
+These are the ideas so far:
+
+- A program can only ask for things. Failures, fibers and even the time are questions that someone else answers.
+- The types list every single thing that a program may ask for.
+- One small interpreter is enough to run a program, to step through it, to pick it up again a week later, and to search it for race conditions.
+- Forking a program and joining it right away is exactly the same as running it.
+
+The rest of this page shows what that looks like. You don't need to know what an algebraic effect is.
+
+## A program that only asks
 
 This is how you would normally sell a ticket:
 
@@ -17,7 +26,7 @@ async function buy(fan: string) {
 }
 ```
 
-There is a bug in it. You may have spotted it, but to prove it you would need a fake database and a lot of luck with the timing.
+There is a bug in it. You may have spotted it, but to prove it you would need a fake database and a lot of luck with the timing. Keep it in mind for later.
 
 This is the same function in kyoot:
 
@@ -42,7 +51,7 @@ It reads almost the same, but the database is gone. `Tickets.left()` doesn't loo
 
 If you know exceptions, you know half of how that works. `throw` stops a function, and whoever has a `try` around it decides what happens next. An effect does that too, except that the function can go on afterwards, with an answer.
 
-So everything a program wants from the outside world goes through one door, and you can put anything behind it. In a test that is an array. In production it's a database. It can be a person who takes a week to reply. Or it can be a scheduler that runs `buy` twice at the same time, in a different order on every try, until it finds that bug. All of these are below, and `buy` stays the same in each of them.
+So everything a program wants from the outside world goes through one door, and you can put anything behind it. It can be an array in a test, or a real database. It can be a person who takes a week to reply. Or it can be a scheduler that runs `buy` twice at the same time, in a different order on every try, until it finds that bug. All of these are below, and `buy` stays the same in each of them.
 
 ## Programs and their types
 
@@ -228,12 +237,14 @@ An op that a handler answers takes about a tenth of a microsecond, measured on a
 
 ## What it can't do
 
-- **Run by itself.** This version has no runtime with a real clock and real I/O. Fibers, `Clock` and `Random` only work in the simulator, and everything else comes in through `Kyoot.step`.
-- **Protect every `finally` from an interrupt.** Cleanup in `Kyoot.ensuring` always gets to finish. A `finally` that the program reached by itself can be cut short, because a generator doesn't tell anyone that it is in one.
-- **Grow forever.** With more than about a thousand different ops in a single program, TypeScript gives up.
-- **Stay the same.** This is a research project. The API changes whenever there is a better idea, and nobody looks back. It isn't on npm.
+It's an experiment, so a lot. If you want something to build on, use Effect.
 
-## Try it
+- There is no runtime with a real clock and real I/O. Fibers, `Clock` and `Random` only work in the simulator, and everything else comes in through `Kyoot.step`.
+- An interrupt can cut a `finally` short if the program got there by itself, because a generator doesn't tell anyone that it is in one. Cleanup in `Kyoot.ensuring` always gets to finish.
+- TypeScript gives up on a single program with more than about a thousand different ops.
+- The API changes whenever there is a better idea, and nobody looks back. It isn't on npm.
+
+## Play with it
 
 You need Node 22.18 or newer, and pnpm.
 

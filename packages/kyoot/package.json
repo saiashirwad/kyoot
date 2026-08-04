@@ -11,7 +11,8 @@
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",
-    "test": "node --test test/*.test.ts"
+    "test": "node --test test/*.test.ts",
+    "bench:types": "node bench/types.ts"
   },
   "devDependencies": {
     "@types/node": "^26.1.2",

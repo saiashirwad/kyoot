@@ -90,7 +90,11 @@ export interface Kyoot<A, S extends Row = never> extends Pipeable {
 
   flatMap<B, S2 extends Row>(f: (a: A) => Kyoot<B, S2>): Kyoot<B, S | S2>;
 
-  [Symbol.iterator](): Iterator<Kyoot<unknown, S>, A, unknown>;
+  /**
+   * To TypeScript, `yield*` yields the ops themselves. They differ in `key`, so it can tell them
+   * apart at a glance, where it would have to compare a few hundred programs pair by pair.
+   */
+  [Symbol.iterator](): Iterator<S, A, unknown>;
 }
 
 export type AnyKyoot = Kyoot<any, any>;
@@ -108,13 +112,17 @@ export type Body<A = unknown, E = any> = 0 extends 1 & A
   ? any
   : [A] extends [AnyKyoot | Generator<any, any, any>]
     ? Kyoot<A, AnyEffect | FailOp<E>>
-    : A | Kyoot<A, AnyEffect | FailOp<E>> | Generator<Kyoot<any, AnyEffect | FailOp<E>>, A, any>;
+    : A | Kyoot<A, AnyEffect | FailOp<E>> | Generator<AnyEffect | FailOp<E>, A, any>;
 
 export type BodyValue<R> =
   R extends Kyoot<infer A, any> ? A : R extends Generator<any, infer A, any> ? A : R;
 
 export type BodyRow<R> =
-  R extends Kyoot<any, infer S> ? S : R extends Generator<infer Y, any, any> ? RowOf<Y> : never;
+  R extends Kyoot<any, infer S>
+    ? S
+    : R extends Generator<infer S extends Row, any, any>
+      ? S
+      : never;
 
 /** Answers ops by name. The result either resumes the program at `op`, or replaces the program. */
 export type Handlers = Readonly<Record<string, (payload: any, op: object) => AnyKyoot>>;
@@ -197,7 +205,7 @@ export const resumeAt = (op: object, program: AnyKyoot): AnyKyoot => make("resum
 export const defer = <R>(f: () => R): Kyoot<BodyValue<R>, BodyRow<R>> =>
   unit.flatMap(() => toKyoot(f())) as never;
 
-export const gen: <A, Y extends AnyKyoot>(f: () => Generator<Y, A, unknown>) => Kyoot<A, RowOf<Y>> =
+export const gen: <A, S extends Row = never>(f: () => Generator<S, A, unknown>) => Kyoot<A, S> =
   defer as never;
 
 /** Runs `cleanup` when the program ends, whichever way it ends. Interrupts wait for it to finish. */
@@ -241,9 +249,7 @@ export type Handler<Handled extends Row, Performed extends Row, B = never> = <A,
 
 /** An op with a name. Call it to perform it. */
 export interface EffectOp<Key extends string, P, A, E = never> {
-  (
-    ...payload: void extends P ? [payload?: P] : [payload: P]
-  ): Kyoot<A, Op<Key, P, A, E> | FailRow<E>>;
+  (payload: P): Kyoot<A, Op<Key, P, A, E> | FailRow<E>>;
 
   readonly key: Key;
 

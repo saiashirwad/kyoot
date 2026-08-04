@@ -83,6 +83,7 @@ Requires Node 22.18+.
 pnpm install
 node packages/kyoot/examples/tickets.ts
 pnpm check
+pnpm bench:types # how long TypeScript takes to check programs built on kyoot
 ```
 
 MIT licensed. See [LICENSE](LICENSE).

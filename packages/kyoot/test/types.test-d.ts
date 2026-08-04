@@ -79,6 +79,10 @@ Kyoot.runSync(copy);
 Kyoot.runSync(Fail.fail(new NotFound()));
 // @ts-expect-error the payload is a string
 Db.get(1);
+// @ts-expect-error a program is run with `yield*`, and a `yield` alone is a mistake
+Kyoot.gen(function* () {
+  yield Db.ping();
+});
 // @ts-expect-error a row holds ops, not payloads
 type _bareRow = Kyoot<number, NotFound>;
 const _widens: Kyoot<number, Get | FailOp<NotFound>> = Kyoot.succeed(1);

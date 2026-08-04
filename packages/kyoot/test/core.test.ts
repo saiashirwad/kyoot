@@ -71,14 +71,6 @@ test("gen isolates repeated, nested, and separate runs", () => {
   assert.deepEqual(Kyoot.runSync(program), [2, 2, 2]);
 });
 
-test("gen keeps direct yield resumption unchanged", () => {
-  const program = Kyoot.gen(function* () {
-    return yield Kyoot.succeed(3);
-  });
-
-  assert.equal(Kyoot.runSync(program), 3);
-});
-
 test("gen with an effect, handled", () => {
   const prog = Kyoot.gen(function* () {
     yield* Count.set(5);

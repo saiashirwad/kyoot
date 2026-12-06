@@ -24,12 +24,10 @@ const paying = (cart: readonly string[]) =>
     return `paid for ${cart.join(", ")}`;
   });
 
-const cancellable = Recv.control((_, resume) =>
-  Kyoot.gen(function* () {
-    const event = yield* recv;
-    return event.type === "cancel" ? "cancelled" : yield* resume(event);
-  }),
-);
+const cancellable = Recv.control(function* (_, resume) {
+  const event = yield* recv;
+  return event.type === "cancel" ? "cancelled" : yield* resume(event);
+});
 
 const checkout = (log: string[]) =>
   Kyoot.gen(function* () {

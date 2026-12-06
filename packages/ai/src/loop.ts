@@ -40,8 +40,6 @@ const run = (tool: Tool, args: unknown) =>
     .map((v) => JSON.stringify(v) ?? "null")
     .pipe(Fail.catchAll((e: unknown) => Kyoot.succeed(`error: ${show(e)}`)));
 
-// The agent loop: it only performs effects (model, tools, events); the host answers them.
-// Returns the result and the messages added to the conversation.
 export const loop = <A, T extends Tool = never>(
   messages: readonly Message[],
   { tools = [], rounds = 8 }: Options<T>,

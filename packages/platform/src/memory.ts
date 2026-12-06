@@ -1,7 +1,7 @@
 import { posix } from "node:path";
 import { Kyoot } from "kyoot";
 import * as Fail from "kyoot/fail";
-import type { Kyoot as K, Op as RowOp, Resume, Row } from "kyoot";
+import type { Kyoot as K, Row } from "kyoot";
 import {
   FsError,
   handle,
@@ -49,17 +49,16 @@ export const fs =
         files.set(path, { data: before + data, mtime: new Date() });
       };
 
-      // Each op answers from the shared maps; a thrown FsError becomes a typed failure.
       const op =
         <N extends Name>(name: N, f: (p: Payload[N], path: string, fail: Fail) => Answer[N]) =>
-        (p: Payload[N], resume: Resume<Answer[N], { fail: RowOp<FsError, never> }>) => {
+        (p: Payload[N]) => {
           const fail: Fail = (code, message) => {
             throw new FsError(name, p.path, code, message);
           };
           try {
-            return resume(f(p, resolve("/", p.path), fail));
+            return f(p, resolve("/", p.path), fail);
           } catch (e) {
-            if (e instanceof FsError) return resume.with(Fail.fail(e));
+            if (e instanceof FsError) return Fail.fail(e);
             throw e;
           }
         };

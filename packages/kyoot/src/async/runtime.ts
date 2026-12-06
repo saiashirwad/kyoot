@@ -1,4 +1,4 @@
-import { Machine, type Outcome } from "../machine.ts";
+import { Machine, wrapHandlers, type Outcome } from "../machine.ts";
 import type { AnyKyoot, Kyoot } from "../model.ts";
 import type { Only, Row } from "../types.ts";
 import type { ConcurrencyKey, Exit, Fiber, ForkRequest } from "./effects.ts";
@@ -17,11 +17,8 @@ export interface FiberHandle<A = unknown> {
   readonly interrupt: () => void;
 }
 
-// What the live driver answers itself: concurrency and time with real fibers and timers, "random"
-// with Math.random, and promise interop ("async"). Everything else needs a handler.
 export type LiveKey = ConcurrencyKey | "async" | "random";
 
-// Machine steps a fiber runs before it lets timers and I/O in.
 const BUDGET = 4096;
 
 const NEVER = new AbortController().signal;
@@ -34,21 +31,18 @@ const later: (f: () => void) => unknown =
 const cancelLater: (t: any) => void =
   typeof clearImmediate === "function" ? clearImmediate : clearTimeout;
 
-// What the machine does next (mode).
 const START = 0;
 const RESUME = 1;
 const RAISE = 2;
 const CANCEL = 3;
 const CONTINUE = 4;
 
-// Where a fiber is (status).
 const READY = 0;
 const RUNNING = 1;
 const WAITING = 2;
-const DRAINING = 3; // its body ended; waiting for its children
+const DRAINING = 3;
 const DONE = 4;
 
-// What a waiting fiber waits for (on).
 const ON_PROMISE = 1;
 const ON_TIMER = 2;
 const ON_FIBER = 3;
@@ -56,8 +50,6 @@ const ON_TURN = 4;
 
 const INTERRUPTED: Exit<never, never> = { ok: false, cause: { _tag: "Interrupted" } };
 
-// Fibers ready to run. Wake-ups from promises and timers start a drain; a fiber that wakes another
-// while running only queues it, so fibers never run nested.
 const queue: LiveFiber[] = [];
 let draining = false;
 
@@ -146,7 +138,6 @@ class LiveFiber implements Fiber<unknown, unknown> {
         answered = this.answer(m.key, m.payload);
       }
       if (this.cancelRequested) {
-        // Interrupted from inside its own run (by code it called synchronously, like an executor).
         this.cancelRequested = false;
         this.stopWaiting();
         this.status = RUNNING;
@@ -157,17 +148,19 @@ class LiveFiber implements Fiber<unknown, unknown> {
     }
   }
 
-  // Answers the operation the machine stopped at. True when it set the next mode and input at once;
-  // false when the fiber now waits (status WAITING, or READY and queued).
   private answer(key: PropertyKey, payload: unknown): boolean {
     switch (key) {
       case "async":
         return this.awaitPromise(payload as AsyncOp);
       case "fiber/fork": {
         const req = payload as ForkRequest;
-        const child = new LiveFiber(req.program, this, req.name);
+        const child = new LiveFiber(
+          wrapHandlers(req.program, this.machine.snapshotHandlers()),
+          this,
+          req.name,
+        );
         (this.children ??= new Set()).add(child);
-        // The child runs first, until it waits; then this fiber continues with its handle.
+
         queue.push(child);
         this.mode = RESUME;
         this.input = child;
@@ -202,18 +195,13 @@ class LiveFiber implements Fiber<unknown, unknown> {
       case "random":
         return this.resumeWith(Math.random());
       case "fail":
-        // A forked fiber's typed failure: run its finalizers, then end with it.
         if (this.parent === undefined) break;
         this.failure = { error: payload };
         this.mode = CANCEL;
         return true;
     }
-    const hint =
-      this.parent === undefined
-        ? ""
-        : " (in a forked fiber: handlers don't cross a fork; use Async.provide or fork's provide)";
     this.mode = RAISE;
-    this.input = new Error(`unhandled effect '${String(key)}'${hint}`);
+    this.input = new Error(`unhandled effect '${String(key)}'`);
     return true;
   }
 
@@ -240,8 +228,6 @@ class LiveFiber implements Fiber<unknown, unknown> {
     return false;
   }
 
-  // One pair of callbacks per fiber, reused for every promise. Interrupting drops them, so a
-  // stale promise that settles later is ignored.
   private onSettled(mode: typeof RESUME | typeof RAISE) {
     const settled = (value: unknown) => {
       if ((mode === RESUME ? this.fulfilled : this.rejected) !== settled) return;
@@ -338,7 +324,6 @@ class LiveFiber implements Fiber<unknown, unknown> {
     this.finish({ ok: true, value: this.machine.value });
   }
 
-  // The body ended; children go first (structured concurrency), then the fiber completes.
   private finish(exit: Exit<unknown, unknown>): void {
     this.exit = this.interrupting ? INTERRUPTED : exit;
     this.on = 0;
@@ -394,11 +379,6 @@ const start = <A>(k: AnyKyoot, resolve: (a: A) => void, reject: (e: unknown) => 
   return main;
 };
 
-/**
- * Runs a program on real fibers and timers. The driver answers fiber/*, clock/*, random and
- * promise interop ("async") for the program and every fiber it forks; handlers answer the rest.
- * The same program runs unchanged under Sim.run, which answers the same effects deterministically.
- */
 export function runPromise<A, S extends Row>(k: Kyoot<A, S> & Only<S, LiveKey>): Promise<A> {
   return new Promise<A>((resolve, reject) => void start(k as AnyKyoot, resolve, reject));
 }

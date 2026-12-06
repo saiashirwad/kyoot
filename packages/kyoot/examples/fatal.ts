@@ -24,7 +24,7 @@ const lookup = (id: string) =>
 const run = (id: string) =>
   lookup(id).pipe(
     Fail.catchAll((e: NotFound) => Kyoot.succeed(`no user ${e.id}`)),
-    Fatal.handle((e) =>
+    Fatal.control((e) =>
       Kyoot.sync(() => {
         console.error(`fatal: ${e.reason}`);
         process.exit(1);

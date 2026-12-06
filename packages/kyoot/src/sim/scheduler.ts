@@ -1,8 +1,8 @@
 import * as Fail from "../effects/fail.ts";
 import type { Err } from "../effects/fail.ts";
-import type { Kyoot } from "../model.ts";
-import { step } from "../step.ts";
-import type { Answer, Only, Payload, Row } from "../types.ts";
+import { Machine, wrapHandlers, type Outcome } from "../machine.ts";
+import type { AnyKyoot, Kyoot } from "../model.ts";
+import type { Only, Payload, Row } from "../types.ts";
 import type { ConcurrencyKey, Exit, Fiber, ForkRequest } from "../async/effects.ts";
 import { guarded } from "./guard.ts";
 import { prng, random, type Strategy } from "./strategy.ts";
@@ -19,128 +19,58 @@ export interface TraceEvent {
   readonly what: string;
 }
 
-// A world answer that arrives after some virtual time (the request itself happened at once).
-export class Delayed<A> {
-  readonly ms: number;
-  readonly answer: A;
-  constructor(ms: number, answer: A) {
-    this.ms = ms;
-    this.answer = answer;
-  }
-}
+export type SimKey = ConcurrencyKey | "random" | "fail";
 
-export const delay = <A>(ms: number, answer: A) => new Delayed(ms, answer);
+export type Simulable<S extends Row> = Only<S, SimKey>;
 
-// A world answer that fails with the program's typed error instead of answering.
-export class Failed<E> {
-  readonly error: E;
-  constructor(error: E) {
-    this.error = error;
-  }
-}
+export type SimProgram<A, S extends Row> =
+  | (Kyoot<A, S> & Simulable<S>)
+  | (() => Kyoot<A, S> & Simulable<S>);
 
-export const fail = <E>(error: E) => new Failed(error);
-
-export interface WorldContext {
-  readonly now: number;
-  readonly fiber: string;
-  // Seeded, and separate from the scheduler's stream: use it for fault injection.
-  random(): number;
-}
-
-// Keys the scheduler answers itself. "fail" ends a fiber with a typed failure, and "async" (promise
-// interop) can't run in a simulation at all.
-type Reserved = ConcurrencyKey | "random" | "fail" | "async";
-
-// The world answers an effect for every fiber, so it also satisfies the "fork/<key>" markers of
-// effects a forked fiber leaves unhandled.
-type Unmarked<S> = { [K in keyof S as K extends `fork/${infer X}` ? X : K]: S[K] };
-
-export type WorldKeysOf<S> = Exclude<keyof Unmarked<S>, Reserved> & string;
-
-// What Sim.run accepts: anything but promise interop. Declare an effect for that I/O instead.
-export type Simulable<S extends Row> = Only<S, Exclude<keyof S, "async">>;
-
-// One responder per effect the program leaves to the outside world, whatever its key (db/get,
-// fs/readFile, ai/model). It answers synchronously, may answer later with delay(), or throw to
-// raise the error at the fiber's operation. In production, ordinary handlers answer the same keys.
-// The answer, or Sim.fail(e): the effect's declared failure, which surfaces in the fiber that
-// performed it. Typed loosely, because failures live per fiber (a forked child's aren't in the row).
-type WorldAnswer<S, K extends string> = Answer<Unmarked<S>, K> | Failed<unknown>;
-
-export type World<S> = {
-  readonly [K in WorldKeysOf<S>]: (
-    payload: Payload<Unmarked<S>, K>,
-    ctx: WorldContext,
-  ) => WorldAnswer<S, K> | Delayed<WorldAnswer<S, K>>;
-};
-
-type WorldOption<S, W> = [WorldKeysOf<S>] extends [never]
-  ? { readonly world?: () => W }
-  : { readonly world: () => W };
-
-export type RunOptions<S, W> = {
-  // Seeds the strategy and the world's random().
+export interface RunOptions {
   readonly seed: number;
-  // Who runs next (default: Sim.random()). Sim.replay(choices) reruns a recorded schedule.
-  readonly strategy?: Strategy;
-  // Scheduling decisions before giving up with StepLimit (a livelock guard).
-  readonly maxSteps?: number;
-  // While it runs, Date.now, Math.random, timers, fetch and crypto randomness throw (they would
-  // break determinism). Default true; false lets them through.
-  readonly guard?: boolean;
-} & WorldOption<S, W>;
 
-export interface SimResult<A, E, W> {
+  readonly strategy?: Strategy;
+
+  readonly maxSteps?: number;
+
+  readonly guard?: boolean;
+}
+
+export interface SimResult<A, E> {
   readonly seed: number;
   readonly strategy: string;
-  // The scheduler's choice at each step (an index into the runnable fibers): Sim.replay(choices).
+
   readonly choices: ReadonlyArray<number>;
-  // The fiber id that ran at each step, and how many of those steps switched away from a fiber that
-  // could have kept running (the preemptions; switching because it blocked is free).
+
   readonly schedule: ReadonlyArray<number>;
   readonly preemptions: number;
   readonly exit: SimExit<E, A>;
   readonly trace: ReadonlyArray<TraceEvent>;
   readonly now: number;
   readonly steps: number;
-  readonly world: W;
 }
 
 export type FailOf<S> = Payload<S, "fail">;
 
 type Next =
   | { readonly kind: "start" }
+  | { readonly kind: "continue" }
   | { readonly kind: "resume"; readonly value: unknown }
   | { readonly kind: "raise"; readonly error: unknown }
-  | { readonly kind: "fail"; readonly error: unknown }
   | { readonly kind: "cancel" };
 
 type Status = "runnable" | "running" | "sleeping" | "joining" | "draining" | "done";
 
-type AnyStep =
-  | { readonly done: true; readonly value: unknown }
-  | {
-      readonly done: false;
-      readonly key: PropertyKey;
-      readonly payload: unknown;
-      resume(value: unknown): AnyStep;
-      resumeWith(program: Kyoot<unknown, any>): AnyStep;
-      raise(error: unknown): AnyStep;
-      cancel(): AnyStep;
-    };
-
-type PendingStep = Extract<AnyStep, { done: false }>;
-
 interface FiberState {
   readonly handle: Fiber<unknown, unknown>;
-  readonly program: Kyoot<unknown, any>;
+  readonly machine: Machine;
+  readonly program: AnyKyoot;
   readonly parent: FiberState | undefined;
   readonly children: Set<FiberState>;
   readonly joiners: Array<{ readonly fiber: FiberState; readonly answer: "exit" | "void" }>;
   status: Status;
   next: Next;
-  pending: PendingStep | undefined;
   interrupting: boolean;
   until: number;
   waitingOn: FiberState | undefined;
@@ -149,38 +79,20 @@ interface FiberState {
 
 const INTERRUPTED: Exit<never, never> = { ok: false, cause: { _tag: "Interrupted" } };
 
-/**
- * Runs a program and every fiber it forks on one thread, with a seeded scheduler.
- *
- * - Every effect a fiber performs is a scheduling point: the fiber goes back to the runnable set and
- *   the seed picks who runs next. Nothing else decides order, so a seed is a replayable schedule.
- * - Time is virtual: it only moves when no fiber can run, straight to the next sleeper's deadline.
- * - Nothing runnable and nobody sleeping, but main is not done: a Deadlock, reported with what each
- *   fiber waits on.
- * - Structured concurrency: when a fiber's body ends (value, failure, defect or interrupt, after its
- *   own finalizers), its unfinished children are interrupted, and the fiber counts as done (for
- *   join and interrupt) only once all of them are. Interrupting a fiber cancels its pending step,
- *   which runs its finally blocks and ensuring cleanups; those may perform effects as usual.
- *
- * Determinism contract: the program may reach time, randomness and I/O only through effects
- * (clock/*, random, and effects the world answers). While the run executes, Date.now, performance.now,
- * Math.random, timers, fetch and crypto randomness throw (see `guard`; this covers the run, not
- * module-level code). The whole program runs from scratch on every call, so state created
- * inside it (a variable in a generator, the world from `world()`) is fresh per run.
- */
-export function run<A, S extends Row, W extends World<S> = World<S>>(
-  program: Kyoot<A, S> & Simulable<S>,
-  options: RunOptions<S, W>,
-): SimResult<A, FailOf<S>, W> {
+export function run<A, S extends Row>(
+  program: SimProgram<A, S>,
+  options: RunOptions,
+): SimResult<A, FailOf<S>> {
   return options.guard === false
     ? simulate(program, options)
     : guarded(() => simulate(program, options));
 }
 
-function simulate<A, S extends Row, W extends World<S> = World<S>>(
-  program: Kyoot<A, S> & Simulable<S>,
-  options: RunOptions<S, W>,
-): SimResult<A, FailOf<S>, W> {
+function simulate<A, S extends Row>(
+  source: SimProgram<A, S>,
+  options: RunOptions,
+): SimResult<A, FailOf<S>> {
+  const program = typeof source === "function" ? source() : source;
   const { seed, maxSteps = 100_000, strategy = random() } = options;
   const pick = strategy.chooser(seed);
   const choices: number[] = [];
@@ -188,8 +100,6 @@ function simulate<A, S extends Row, W extends World<S> = World<S>>(
   let preemptions = 0;
   let last: number | undefined;
   const chance = prng(seed ^ 0x5bd1e995);
-  const world = (options.world?.() ?? {}) as W;
-  const responders = world as unknown as Record<string, unknown>;
   const trace: TraceEvent[] = [];
   const runnable: FiberState[] = [];
   const fibers: FiberState[] = [];
@@ -199,17 +109,19 @@ function simulate<A, S extends Row, W extends World<S> = World<S>>(
   const log = (f: FiberState, what: string) =>
     trace.push({ time: now, fiber: f.handle.name, what });
 
-  const spawn = (program: Kyoot<unknown, any>, parent?: FiberState, name?: string) => {
+  const spawn = (prog: AnyKyoot, parent?: FiberState, name?: string) => {
     const id = fibers.length;
+    const machine = new Machine();
+    machine.preempt = true;
     const f: FiberState = {
       handle: { id, name: name ?? (parent === undefined ? "main" : `#${id}`) },
-      program,
+      machine,
+      program: prog,
       parent,
       children: new Set(),
       joiners: [],
       status: "runnable",
       next: { kind: "start" },
-      pending: undefined,
       interrupting: false,
       until: 0,
       waitingOn: undefined,
@@ -242,10 +154,8 @@ function simulate<A, S extends Row, W extends World<S> = World<S>>(
     if (parent.status === "draining" && parent.children.size === 0) complete(parent);
   };
 
-  // The body ended; children go first (structured concurrency), then the fiber completes.
   const finish = (f: FiberState, exit: Exit<unknown, unknown>) => {
     f.exit = f.interrupting ? INTERRUPTED : exit;
-    f.pending = undefined;
     if (f.children.size === 0) return complete(f);
     f.status = "draining";
     for (const child of f.children) requestInterrupt(child);
@@ -294,7 +204,7 @@ function simulate<A, S extends Row, W extends World<S> = World<S>>(
     switch (key) {
       case "fiber/fork": {
         const req = payload as ForkRequest;
-        const child = spawn(req.program, f, req.name);
+        const child = spawn(wrapHandlers(req.program, f.machine.snapshotHandlers()), f, req.name);
         log(f, `fork ${child.handle.name}`);
         return schedule(f, { kind: "resume", value: child.handle });
       }
@@ -333,80 +243,51 @@ function simulate<A, S extends Row, W extends World<S> = World<S>>(
     if (key === "async") {
       log(f, "async ✗");
       const error = new Error(
-        `sim: promise interop (Async.fromPromise) can't run in a simulation (fiber ${f.handle.name}); declare an effect for it and answer it from the world`,
+        `sim: promise interop (Async.fromPromise) can't run in a simulation (fiber ${f.handle.name}); handle the effect without promises`,
       );
       return schedule(f, { kind: "raise", error });
     }
-    const responder = responders[key];
-    if (typeof responder !== "function") {
-      log(f, `unhandled ${key}`);
-      const error = new Error(`sim: no handler for effect '${key}' in fiber ${f.handle.name}`);
-      return schedule(f, { kind: "raise", error });
-    }
-    let result: unknown;
-    try {
-      result = (responder as (p: unknown, ctx: WorldContext) => unknown)(payload, {
-        now,
-        fiber: f.handle.name,
-        random: chance,
-      });
-    } catch (error) {
-      log(f, `${key}${showPayload(payload)} ✗ ${show(error)}`);
-      return schedule(f, { kind: "raise", error });
-    }
-    const after = result instanceof Delayed ? result.ms : 0;
-    const answered = result instanceof Delayed ? result.answer : result;
-    const next: Next =
-      answered instanceof Failed
-        ? { kind: "fail", error: answered.error }
-        : { kind: "resume", value: answered };
-    const later = result instanceof Delayed ? ` (in ${showTime(after)})` : "";
-    const what =
-      answered instanceof Failed
-        ? ` ✗${later} fail ${show(answered.error)}`
-        : answered === undefined && later === ""
-          ? ""
-          : ` →${later} ${show(answered)}`;
-    if (result instanceof Delayed) {
-      log(f, `${key}${showPayload(payload)}${what}`);
-      f.status = "sleeping";
-      f.until = now + after;
-      f.next = next;
-      return;
-    }
-    log(f, `${key}${showPayload(payload)}${what}`);
-    schedule(f, next);
+    log(f, `unhandled ${key}`);
+    const error = new Error(`sim: no handler for effect '${key}' in fiber ${f.handle.name}`);
+    return schedule(f, { kind: "raise", error });
   };
 
   const advance = (f: FiberState) => {
     f.status = "running";
     const next = f.next;
-    let s: AnyStep;
+    const m = f.machine;
+    let outcome: Outcome;
     try {
-      if (next.kind === "start") {
-        s = step(Fail.run(f.program as Kyoot<unknown, Row>)) as unknown as AnyStep;
-      } else {
-        const pending = f.pending!;
-        f.pending = undefined;
-        s =
-          next.kind === "resume"
-            ? pending.resume(next.value)
-            : next.kind === "raise"
-              ? pending.raise(next.error)
-              : next.kind === "fail"
-                ? pending.resumeWith(Fail.fail(next.error) as Kyoot<unknown, any>)
-                : pending.cancel();
+      switch (next.kind) {
+        case "start":
+          outcome = m.start(Fail.run(f.program as Kyoot<unknown, Row>));
+          break;
+        case "continue":
+          outcome = m.continue();
+          break;
+        case "resume":
+          outcome = m.resume(next.value);
+          break;
+        case "raise":
+          outcome = m.raise(next.error);
+          break;
+        case "cancel":
+          outcome = m.cancel();
+          break;
       }
     } catch (defect) {
       return finish(f, { ok: false, cause: { _tag: "Defect", defect } });
     }
-    if (s.done) return finish(f, s.value as Exit<unknown, unknown>);
-    f.pending = s;
-    answer(f, String(s.key), s.payload);
+    if (outcome === "done") return finish(f, m.value as Exit<unknown, unknown>);
+    if (outcome === "preempt") {
+      log(f, `${String(m.key)}${showPayload(m.payload)}`);
+      return schedule(f, { kind: "continue" });
+    }
+    answer(f, String(m.key), m.payload);
   };
 
-  const main = spawn(program as Kyoot<unknown, any>);
-  const result = (exit: SimExit<unknown, unknown>): SimResult<A, FailOf<S>, W> => ({
+  const main = spawn(program as AnyKyoot);
+  const result = (exit: SimExit<unknown, unknown>): SimResult<A, FailOf<S>> => ({
     seed,
     strategy: strategy.name,
     choices,
@@ -416,7 +297,6 @@ function simulate<A, S extends Row, W extends World<S> = World<S>>(
     trace,
     now,
     steps,
-    world,
   });
 
   while (main.status !== "done") {
@@ -495,8 +375,6 @@ export const showExit = (exit: SimExit<unknown, unknown>): string => {
   }
 };
 
-// One line per event: virtual time (left out when it never moved), fiber, what it did. Consecutive
-// events of one fiber show its name once (collapse: false repeats it).
 export const format = (
   trace: ReadonlyArray<TraceEvent>,
   options: { readonly collapse?: boolean } = {},

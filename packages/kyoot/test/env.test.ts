@@ -8,10 +8,10 @@ import * as Resource from "../src/effects/resource.ts";
 const Config = Env.tag<{ url: string }>()("config");
 const Db = Env.tag<{ query(sql: string): string }>()("db");
 
-const makeDb = Config.get().map(({ url }) => ({ query: (sql: string) => `${url}: ${sql}` }));
+const makeDb = Config.map(({ url }) => ({ query: (sql: string) => `${url}: ${sql}` }));
 
 test("Env: provide(make) runs the program, which may use a handler outside", () => {
-  const prog = Db.get().map((db) => db.query("select 1"));
+  const prog = Db.map((db) => db.query("select 1"));
   const r = Kyoot.runSync(prog.pipe(Db.provide(makeDb), Config.provide({ url: "pg" })));
   assert.equal(r, "pg: select 1");
 });
@@ -47,7 +47,7 @@ test("Env: a resource the program opens is released after the program", () => {
     );
     return { query: (sql: string) => conn.run(sql) };
   });
-  const prog = Db.get().map((db) => {
+  const prog = Db.map((db) => {
     events.push("use");
     return db.query("select 1");
   });
@@ -64,7 +64,7 @@ test("Env: a program that fails fails the whole program", () => {
     if (url === "") return yield* Fail.fail(new BadConfig());
     return { query: (sql: string) => sql };
   });
-  const prog = Db.get().map((db) => db.query("select 1"));
+  const prog = Db.map((db) => db.query("select 1"));
   const r = Kyoot.runSync(prog.pipe(Db.provide(make), Config.provide({ url: "" }), Fail.run));
   assert.equal(r.ok, false);
   if (!r.ok) assert.equal(r.cause._tag, "Fail");

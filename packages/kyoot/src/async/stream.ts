@@ -6,8 +6,6 @@ import { runFiber, type LiveKey } from "./runtime.ts";
 
 export { fromAsyncIterable } from "./promise.ts";
 
-// Runs the program on the live driver and hands out what it emits, at most `buffer` ahead of the
-// consumer. Breaking out of the loop interrupts the program.
 export const toAsyncIterable = <S extends Row & { emit?: Op<unknown, void> }>(
   k: Kyoot<unknown, S> & Only<S, "emit" | LiveKey>,
   options: { readonly buffer?: number } = {},

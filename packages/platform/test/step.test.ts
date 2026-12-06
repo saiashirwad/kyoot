@@ -16,7 +16,6 @@ const program = Kyoot.gen(function* () {
 type Pending = Extract<ReturnType<typeof Kyoot.step<boolean, FileSystem.FsRow>>, { done: false }>;
 type At<K extends keyof FileSystem.FsRow> = Extract<Pending, { key: K }>;
 
-// Compile-time only: the answer type of each pending step is its operation's.
 export const typeOnly = (
   read: At<"fs/readFile">,
   write: At<"fs/writeFile">,
@@ -36,7 +35,6 @@ export const typeOnly = (
   return data;
 };
 
-// A host drives the program by hand: each pending step is typed per operation.
 const drive = (files: Map<string, string>) => {
   let step = Kyoot.step(program);
   while (!step.done) {

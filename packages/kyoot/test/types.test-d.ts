@@ -1,4 +1,4 @@
-import { answerAll, effect, ensuring, handleAll, Kyoot } from "../src/index.ts";
+import { effect, ensuring, Kyoot, service } from "../src/index.ts";
 import * as Emit from "../src/effects/emit.ts";
 import * as Env from "../src/effects/env.ts";
 import * as Fail from "../src/effects/fail.ts";
@@ -37,9 +37,8 @@ type _mixedValue = Expect<Equal<typeof mixed extends KyootT<infer A, any> ? A : 
 
 // @ts-expect-error runSync rejects clock rows
 Kyoot.runSync(Clock.sleep(1));
-// runPromise answers clock/sleep itself; Clock.live turns it into promise interop.
+
 const sleptLive: Promise<void> = runPromise(Clock.sleep(1));
-const slept: Promise<void> = runPromise(Clock.sleep(1).pipe(Clock.live));
 
 // @ts-expect-error runSync names every unhandled key: Unhandled<"fail" | "async" | "clock/sleep" | "sync">
 Kyoot.runSync(mixed);
@@ -57,29 +56,14 @@ const fp = Async.fromPromise((signal) => fetch("https://example.com", { signal }
 type _fpKeys = Expect<Equal<keyof RowsOf<typeof fp>, "async">>;
 type _fpValue = Expect<Equal<typeof fp extends KyootT<infer A, any> ? A : never, Response>>;
 
-const batched = Kyoot.gen(function* () {
-  const doubled = yield* Async.mapPromise([1, 2, 3], (n) => Promise.resolve(n * 2));
-  yield* Async.forEachPromise(doubled, (n) => Promise.resolve(n));
-  return yield* Async.reducePromise(doubled, "", (acc, n) => Promise.resolve(`${acc}${n}`));
-});
-type _batchedKeys = Expect<Equal<keyof RowsOf<typeof batched>, "async">>;
-type _batchedValue = Expect<Equal<typeof batched extends KyootT<infer A, any> ? A : never, string>>;
-
-const timed = Async.timeout(100, Clock.sleep(1).pipe(Clock.live));
+const timed = Async.timeout(100, Clock.sleep(1));
 type Spawning = "fiber/fork" | "fiber/join" | "fiber/interrupt";
-type _timedKeys = Expect<
-  Equal<keyof RowsOf<typeof timed>, Spawning | "clock/sleep" | "async" | "fail">
->;
+type _timedKeys = Expect<Equal<keyof RowsOf<typeof timed>, Spawning | "clock/sleep" | "fail">>;
 type _timedFail = Expect<Equal<Payload<RowsOf<typeof timed>, "fail">, Async.Timeout>>;
 
 const testClock = Clock.manual();
-const timedTest = Async.timeout(100, Clock.sleep(1), { provide: (k) => k.pipe(testClock.handler) });
+const timedTest = Async.timeout(100, Clock.sleep(1)).pipe(testClock.handler);
 type _timedTestKeys = Expect<Equal<keyof RowsOf<typeof timedTest>, Spawning | "async" | "fail">>;
-// Without a clock in provide, the driver answers the sleep: it stays in the row.
-const timedPlain = Async.timeout(100, Clock.sleep(1), { provide: (k) => k });
-type _timedPlainKeys = Expect<
-  Equal<keyof RowsOf<typeof timedPlain>, Spawning | "clock/sleep" | "fail">
->;
 
 const greeted = Kyoot.gen(function* () {
   const g = yield* Greeter;
@@ -117,16 +101,16 @@ const Ask = effect<{ q: string }, number>()("ask");
 const asked = Ask({ q: "n?" }).map((n) => n + 1);
 type _askRow = Expect<Equal<RowsOf<typeof asked>, { ask: Op<{ q: string }, number> }>>;
 const answered: number = asked.pipe(
-  Ask.handle(({ q }, resume) => resume(q.length)),
+  Ask.handle(({ q }) => q.length),
   Kyoot.runSync,
 );
-// @ts-expect-error resume is typed to the answer
-Ask.handle((_p, resume) => resume("no"));
+// @ts-expect-error direct handle return is typed to the answer
+Ask.handle(() => "no");
 // @ts-expect-error the payload is typed by the declaration
-Ask.handle(({ nope }, resume) => resume(1));
+Ask.handle(({ nope }) => 1);
 const refused = asked.pipe(Ask.handle(() => Fail.fail("refused" as const)));
 type _refusedRow = Expect<Equal<keyof RowsOf<typeof refused>, "fail">>;
-const cached = asked.pipe(Ask.handle(() => Kyoot.succeed("cached" as const)));
+const cached = asked.pipe(Ask.control(() => Kyoot.succeed("cached" as const)));
 type _cachedValue = Expect<Equal<ValueOf<typeof cached>, number | "cached">>;
 
 const clockProg = Clock.sleep(5).pipe(Clock.virtual);
@@ -179,7 +163,7 @@ type _catchAllKeys = Expect<Equal<keyof RowsOf<typeof recovered>, "clock/sleep">
 const Probe = effect<undefined, number>()("probe");
 const slowSync = Probe(undefined).pipe((k) =>
   ensuring(
-    k.pipe(Probe.handle((_, resume) => Clock.sleep(1).flatMap(() => resume(1)))),
+    k.pipe(Probe.handle(() => Clock.sleep(1).map(() => 1))),
     Async.fromPromise(() => Promise.resolve()),
   ),
 );
@@ -229,26 +213,22 @@ const needsGreeter = Kyoot.gen(function* () {
   yield* Clock.sleep(1);
   return 1;
 });
-// A fork leaves what its program doesn't handle (but its failure) in the parent's row: the driver
-// must answer it for every fiber, so runPromise still asks for a greeter handler.
+
 const forkedNeedy = Async.fork(needsGreeter);
 type _needyKeys = Expect<
-  Equal<
-    keyof RowsOf<typeof forkedNeedy>,
-    "fiber/fork" | "env/greeter" | "fork/env/greeter" | "clock/sleep"
-  >
+  Equal<keyof RowsOf<typeof forkedNeedy>, "fiber/fork" | "env/greeter" | "clock/sleep">
 >;
 // @ts-expect-error runPromise names what no handler answers: Unhandled<"env/greeter">
 runPromise(forkedNeedy);
-// Async.provide installs it in the program and in every fiber it forks.
-const providedNeedy = forkedNeedy.pipe(Async.provide(Greeter.provide({ greet: (n) => n })));
+
+const providedNeedy = forkedNeedy.pipe(Greeter.provide({ greet: (n) => n }));
 type _providedNeedyKeys = Expect<
   Equal<keyof RowsOf<typeof providedNeedy>, "fiber/fork" | "clock/sleep">
 >;
 
-const ready = needsGreeter.pipe(Greeter.provide({ greet: (n) => n }), Clock.live);
+const ready = needsGreeter.pipe(Greeter.provide({ greet: (n) => n }));
 const forkedReady = Async.fork(ready);
-type _forkReadyKeys = Expect<Equal<keyof RowsOf<typeof forkedReady>, "fiber/fork" | "async">>;
+type _forkReadyKeys = Expect<Equal<keyof RowsOf<typeof forkedReady>, "fiber/fork" | "clock/sleep">>;
 declare const needy: ValueOf<typeof forkedReady>;
 const needyJoin = Async.join(needy);
 type _joinKeys = Expect<
@@ -271,10 +251,10 @@ const joined = Kyoot.gen(function* () {
 const j1: Promise<Fail.Result<FetchFailed, number>> = runPromise(joined);
 
 const raced = Async.race(ready, Fail.fail("other" as const));
-type _raceKeys = Expect<Equal<keyof RowsOf<typeof raced>, Spawning | "async" | "fail">>;
+type _raceKeys = Expect<Equal<keyof RowsOf<typeof raced>, Spawning | "clock/sleep" | "fail">>;
 type _raceFail = Expect<Equal<RowsOf<typeof raced>["fail"], Op<FetchFailed | "other", never>>>;
 const allOf = Async.all([ready, ready]);
-type _allKeys = Expect<Equal<keyof RowsOf<typeof allOf>, Spawning | "async" | "fail">>;
+type _allKeys = Expect<Equal<keyof RowsOf<typeof allOf>, Spawning | "clock/sleep" | "fail">>;
 type _allValue = Expect<Equal<ValueOf<typeof allOf>, number[]>>;
 const none = Async.all([]);
 type _noneKeys = Expect<Equal<keyof RowsOf<typeof none>, Spawning>>;
@@ -287,7 +267,7 @@ const makeDb = Kyoot.gen(function* () {
   return { query: (sql: string) => Async.fromPromise(async () => sql) };
 });
 
-const usesDb = Db.get().flatMap((db) => db.query("select 1"));
+const usesDb = Db.flatMap((db) => db.query("select 1"));
 const provided = usesDb.pipe(Db.provide(makeDb));
 type _providedRow = Expect<
   Equal<keyof RowsOf<typeof provided>, "async" | "env/config" | "resource">
@@ -304,15 +284,15 @@ class Declined {
 }
 const Pay = effect<number, string, { fail: Op<Declined, never> }>()("pay");
 type _payRow = Expect<Equal<keyof RowsOf<ReturnType<typeof Pay>>, "pay" | "fail">>;
-Pay.handle((_, resume) => resume.with(Fail.fail(new Declined())));
-Pay.handle((_, resume) => resume.with(Kyoot.succeed("ok")));
+Pay.control((_, resume) => resume.with(Fail.fail(new Declined())));
+Pay.control((_, resume) => resume.with(Kyoot.succeed("ok")));
 // @ts-expect-error a failure outside the contract
-Pay.handle((_, resume) => resume.with(Fail.fail("wrong type")));
+Pay.control((_, resume) => resume.with(Fail.fail("wrong type")));
 // @ts-expect-error an effect the op site was not told about
-Pay.handle((_, resume) => resume.with(Log.info("x").map(() => "ok")));
+Pay.control((_, resume) => resume.with(Log.info("x").map(() => "ok")));
 const Plain = effect<number, string>()("plain");
 // @ts-expect-error no contract: nothing may be handed back but a value
-Plain.handle((_, resume) => resume.with(Fail.fail(new Declined())));
+Plain.control((_, resume) => resume.with(Fail.fail(new Declined())));
 
 const Recv = effect<{ readonly from: string }, number>()("recv");
 const stepped = Kyoot.step(
@@ -363,68 +343,57 @@ if (!askStep.done) {
   askStep.resume("one");
 }
 
-const answeredRow = asked.pipe(Ask.handle(({ q }, resume) => resume(q.length)));
+const answeredRow = asked.pipe(Ask.handle(({ q }) => q.length));
 type _answeredRow = Expect<Equal<keyof RowsOf<typeof answeredRow>, never>>;
-// @ts-expect-error handle types resume from the declaration
-asked.pipe(Ask.handle((_p, resume) => resume("no")));
+// @ts-expect-error handle types return value from the declaration
+asked.pipe(Ask.handle(() => "no"));
 
 const Echo = effect<string, string>()("echo");
 // @ts-expect-error annotated params must match the declaration (#50)
-Echo.handle((_p: number, resume: Resume<number>) => resume(42));
+Echo.control((_p: number, resume: Resume<number>) => resume(42));
 // @ts-expect-error an annotated payload must match the declaration
-Echo.handle((_p: number, resume) => resume("x"));
+Echo.handle((_p: number) => "x");
 // @ts-expect-error an annotated resume must match the declaration
-Echo.handle((_p, resume: Resume<number>) => resume(1));
+Echo.control((_p, resume: Resume<number>) => resume(1));
 
-// handleAll / answerAll check each handler against its own declaration.
-const Peek = effect<void, number>()("peek");
-const Poke2 = effect<string, void>()("poke2");
-const group = { peek: Peek, poke: Poke2 };
+const Group = service("group", {
+  peek: effect<void, number>(),
+  poke: effect<string, void>(),
+});
 const both = Kyoot.gen(function* () {
-  yield* Poke2("x");
-  return yield* Peek(undefined);
+  yield* Group.poke("x");
+  return yield* Group.peek(undefined);
 });
 const grouped = both.pipe(
-  handleAll(group, {
-    peek: (_, resume) => resume(1),
-    poke: (s, resume) => resume(s.length === 0 ? undefined : undefined),
+  Group.handle({
+    peek: () => 1,
+    poke: (s) => (s.length === 0 ? undefined : undefined),
   }),
 );
 type _grouped = Expect<Equal<RowsOf<typeof grouped>, {}>>;
-const answeredAll = both.pipe(answerAll(group, { peek: () => 1, poke: (_s) => {} }));
-type _answeredAll = Expect<Equal<RowsOf<typeof answeredAll>, {}>>;
-// a handler's program adds its row
+
 const logging = both.pipe(
-  handleAll(group, {
-    peek: (_, resume) => Fail.fail("no" as const),
-    poke: (_, resume) => resume(undefined),
+  Group.handle({
+    peek: () => Fail.fail("no" as const),
+    poke: () => undefined,
   }),
 );
 type _logging = Expect<Equal<keyof RowsOf<typeof logging>, "fail">>;
-handleAll(group, {
-  // @ts-expect-error resume is typed from the declaration
-  peek: (_, resume) => resume("one"),
-  poke: (_, resume) => resume(undefined),
+Group.handle({
+  // @ts-expect-error answer is typed from the declaration
+  peek: () => "one",
+  poke: () => undefined,
 });
 // @ts-expect-error every effect in the group needs a handler
-handleAll(group, { peek: (_, resume) => resume(1) });
-handleAll(group, {
-  // @ts-expect-error annotated params must match the declaration (#50)
-  peek: (_p: string, resume: Resume<string>) => resume("x"),
-  poke: (_, resume) => resume(undefined),
+Group.handle({ peek: () => 1 });
+Group.handle({
+  peek: () => 1,
+  // @ts-expect-error an annotated payload must match the declaration
+  poke: (_s: number) => {},
 });
-handleAll(group, {
-  // @ts-expect-error an annotated resume must match the declaration
-  peek: (_p, resume: Resume<string>) => resume("x"),
-  poke: (_, resume) => resume(undefined),
-});
-// @ts-expect-error answerAll answers with the declared type
-answerAll(group, { peek: () => "one", poke: () => {} });
-// @ts-expect-error an annotated payload must match the declaration
-answerAll(group, { peek: () => 1, poke: (_s: number) => {} });
-const Other = effect<void, string>()("peek");
+const Other = effect<void, string>()("group/peek");
 // @ts-expect-error the program's row must hold the group's effects at their declared types
-Other(undefined).pipe(handleAll(group, { peek: (_, r) => r(1), poke: (_, r) => r(undefined) }));
+Other(undefined).pipe(Group.handle({ peek: () => 1, poke: () => undefined }));
 
 declare const first: boolean;
 const twoAsks = Kyoot.gen(function* () {

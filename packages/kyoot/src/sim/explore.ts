@@ -1,33 +1,30 @@
-import type { Kyoot } from "../model.ts";
 import type { Row } from "../types.ts";
 import {
   run,
   showExit,
   type FailOf,
   type RunOptions,
+  type SimProgram,
   type SimResult,
-  type Simulable,
-  type World,
 } from "./scheduler.ts";
 import type { Strategy } from "./strategy.ts";
 
-export type Check<A, E, W> = (result: SimResult<A, E, W>) => boolean | string;
+export type Check<A, E> = (result: SimResult<A, E>) => boolean | string;
 
 export interface Cost {
   readonly steps: number;
   readonly preemptions: number;
 }
 
-export interface Shrunk<A, E, W> {
-  // The smallest failing run found: same seed, rerun it with Sim.replay(result.choices).
-  readonly result: SimResult<A, E, W>;
-  // Candidate schedules tried.
+export interface Shrunk<A, E> {
+  readonly result: SimResult<A, E>;
+
   readonly runs: number;
   readonly before: Cost;
   readonly after: Cost;
 }
 
-export type Explored<A, E, W> =
+export type Explored<A, E> =
   | { readonly ok: true; readonly runs: number }
   | {
       readonly ok: false;
@@ -35,24 +32,21 @@ export type Explored<A, E, W> =
       readonly seed: number;
       readonly strategy: string;
       readonly reason: string;
-      // The first failing run as found.
-      readonly result: SimResult<A, E, W>;
-      // Its minimal failing schedule (unless explore was given shrink: false).
-      readonly shrunk?: Shrunk<A, E, W>;
+
+      readonly result: SimResult<A, E>;
+
+      readonly shrunk?: Shrunk<A, E>;
     };
 
-export const showShrink = (s: Shrunk<unknown, unknown, unknown>) =>
+export const showShrink = (s: Shrunk<unknown, unknown>) =>
   `shrunk in ${s.runs} runs: ${s.before.steps} -> ${s.after.steps} steps, ${s.before.preemptions} -> ${s.after.preemptions} preemptions`;
 
-const verdictOf = <A, E, W>(check: Check<A, E, W> | undefined, r: SimResult<A, E, W>) =>
+const verdictOf = <A, E>(check: Check<A, E> | undefined, r: SimResult<A, E>) =>
   check === undefined ? r.exit.ok || showExit(r.exit) : check(r);
 
 type Pins = ReadonlyMap<string, number>;
 const pinKey = (fiber: number, taken: number) => `${fiber}:${taken}`;
 
-// Stay on the running fiber while it can run (else the first runnable), except where a pin says
-// "after fiber p's k-th step, run fiber f". Pins name the switch, not the step number, so they keep
-// their meaning when other switches are dropped. Notes the pins that changed the default.
 const guided = (pins: Pins, used: Map<string, number>): Strategy => ({
   name: "shrink",
   chooser: () => {
@@ -72,34 +66,26 @@ const guided = (pins: Pins, used: Map<string, number>): Strategy => ({
   },
 });
 
-type ShrinkOptions<S, W> = Omit<RunOptions<S, W>, "seed" | "strategy"> & {
-  readonly check?: Check<unknown, FailOf<S>, W>;
-  // Most candidate runs to try (default 500).
+type ShrinkOptions<A, S extends Row> = Omit<RunOptions, "seed" | "strategy"> & {
+  readonly check?: Check<A, FailOf<S>>;
+
   readonly maxRuns?: number;
 };
 
-/**
- * Finds a smaller schedule that still fails. A schedule is described by its context switches: by
- * default a fiber keeps running until it blocks or ends, and each pin forces another fiber to run
- * after a given step of the current one. The pins of the failing run are delta-debugged (ddmin): drop chunks of them, rerun from
- * scratch with the same seed and world, and keep the result only if `check` still rejects it and it
- * has no more preemptions and no more steps. Deterministic: the same input shrinks the same way.
- */
-export function shrink<A, S extends Row, W extends World<S> = World<S>>(
-  program: Kyoot<A, S> & Simulable<S>,
-  failing: SimResult<A, FailOf<S>, W>,
-  options: ShrinkOptions<S, W>,
-): Shrunk<A, FailOf<S>, W> {
-  const { maxRuns = 500, check } = options as { maxRuns?: number; check?: Check<A, FailOf<S>, W> };
-  const cost = (r: SimResult<A, FailOf<S>, W>): Cost => ({
+export function shrink<A, S extends Row>(
+  program: SimProgram<A, S>,
+  failing: SimResult<A, FailOf<S>>,
+  options: ShrinkOptions<A, S> = {},
+): Shrunk<A, FailOf<S>> {
+  const { maxRuns = 500, check } = options;
+  const cost = (r: SimResult<A, FailOf<S>>): Cost => ({
     steps: r.steps,
     preemptions: r.preemptions,
   });
   const before = cost(failing);
   let runs = 0;
-  const tried = new Map<string, SimResult<A, FailOf<S>, W> | undefined>();
+  const tried = new Map<string, SimResult<A, FailOf<S>> | undefined>();
 
-  // Runs a candidate; answers it (with the pins that mattered) if it still fails.
   const attempt = (pins: Pins) => {
     const key = [...pins].join(";");
     if (tried.has(key) || runs >= maxRuns) return;
@@ -110,7 +96,7 @@ export function shrink<A, S extends Row, W extends World<S> = World<S>>(
       seed: failing.seed,
       strategy: guided(pins, used),
       maxSteps: Math.max(failing.steps, 1),
-    } as RunOptions<S, W>);
+    });
     const fails = verdictOf(check, result) !== true;
     tried.set(key, fails ? result : undefined);
     return fails ? { result, pins: used } : undefined;
@@ -129,12 +115,11 @@ export function shrink<A, S extends Row, W extends World<S> = World<S>>(
 
   let best = start.result;
   let pins = [...start.pins];
-  const better = (r: SimResult<A, FailOf<S>, W>) =>
+  const better = (r: SimResult<A, FailOf<S>>) =>
     r.steps <= before.steps &&
     (r.preemptions < best.preemptions ||
       (r.preemptions === best.preemptions && r.steps <= best.steps));
 
-  // Accepts a candidate pin list if it still fails and is no worse than the best so far.
   const take = (candidate: Array<[string, number]>) => {
     const hit = attempt(new Map(candidate));
     if (hit === undefined || !better(hit.result)) return false;
@@ -143,7 +128,6 @@ export function shrink<A, S extends Row, W extends World<S> = World<S>>(
     return true;
   };
 
-  // ddmin: drop chunks of the pins, halving the chunk size until single pins.
   const dropPins = () => {
     let n = 2;
     while (pins.length > 0 && runs < maxRuns) {
@@ -163,13 +147,12 @@ export function shrink<A, S extends Row, W extends World<S> = World<S>>(
     }
   };
 
-  // Merge two switches into one: p -> q then q -> r becomes p -> r.
   const mergePins = () => {
     for (let i = 0; i < pins.length; i++) {
       for (let j = i + 1; j < pins.length; j++) {
         const merged = pins.filter((_, k) => k !== j);
         merged[i] = [pins[i]![0], pins[j]![1]];
-        // Also without the switches before it: they may only have been there to set it up.
+
         if (take(merged) || take(merged.slice(i))) return true;
       }
     }
@@ -179,8 +162,6 @@ export function shrink<A, S extends Row, W extends World<S> = World<S>>(
   do dropPins();
   while (runs < maxRuns && mergePins());
 
-  // Then move each switch as early as it still fails: the race reads best with the fewest steps
-  // between the two sides.
   for (let i = 0; i < pins.length; i++) {
     for (;;) {
       const [fiber, taken] = pins[i]![0].split(":").map(Number) as [number, number];
@@ -196,33 +177,26 @@ export function shrink<A, S extends Row, W extends World<S> = World<S>>(
   return { result: best, runs, before, after: cost(best) };
 }
 
-/**
- * Runs the program once per seed (from scratch each time) and stops at the first run `check`
- * rejects. `check` returns true to pass, or false / a reason to fail; by default a run passes when
- * main ended with a value. Rerun the reported seed (and strategy) with Sim.run to get the same
- * trace back, or replay result.choices. The failing run is then shrunk to a minimal schedule
- * (`shrunk`), unless `shrink: false`.
- */
-export function explore<A, S extends Row, W extends World<S> = World<S>>(
-  program: Kyoot<A, S> & Simulable<S>,
-  options: Omit<RunOptions<S, W>, "seed"> & {
+export function explore<A, S extends Row>(
+  program: SimProgram<A, S>,
+  options: Omit<RunOptions, "seed"> & {
     readonly seeds: number | Iterable<number>;
-    readonly check?: Check<A, FailOf<S>, W>;
+    readonly check?: Check<A, FailOf<S>>;
     readonly shrink?: boolean;
   },
-): Explored<A, FailOf<S>, W> {
+): Explored<A, FailOf<S>> {
   const { seeds, check, shrink: doShrink = true } = options;
   const list = typeof seeds === "number" ? Array.from({ length: seeds }, (_, i) => i) : seeds;
   let runs = 0;
   for (const seed of list) {
     runs++;
-    const result = run(program, { ...options, seed } as RunOptions<S, W>);
+    const result = run(program, { ...options, seed });
     const verdict = verdictOf(check, result);
     if (verdict !== true) {
       const reason = verdict === false ? `check failed: ${showExit(result.exit)}` : verdict;
       const found = { ok: false, runs, seed, strategy: result.strategy, reason, result } as const;
       if (!doShrink) return found;
-      return { ...found, shrunk: shrink(program, result, options as ShrinkOptions<S, W>) };
+      return { ...found, shrunk: shrink(program, result, options) };
     }
   }
   return { ok: true, runs };

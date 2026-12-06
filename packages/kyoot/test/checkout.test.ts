@@ -23,7 +23,7 @@ const order: Order = {
 const card = "4242";
 const stocked = { book: 5, pen: 5 };
 
-const approveAll = Payments.handle(({ totalCents }, resume) => resume(`ch_${totalCents}`));
+const approveAll = Payments.handle(({ totalCents }) => `ch_${totalCents}`);
 
 const declineAll = (reason: string) =>
   Payments.handle(() => Fail.fail(new PaymentDeclined(reason)));

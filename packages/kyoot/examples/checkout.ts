@@ -61,11 +61,11 @@ export const checkout = (order: Order, card: string) =>
 export const inMemoryInventory = (stock: Record<string, number>) =>
   Inventory.handleWith(() => {
     const left = new Map(Object.entries(stock));
-    return ({ sku, qty }, resume) => {
+    return ({ sku, qty }) => {
       const have = left.get(sku) ?? 0;
-      if (have < qty) return resume(false);
+      if (have < qty) return false;
       left.set(sku, have - qty);
-      return resume(true);
+      return true;
     };
   });
 
@@ -75,7 +75,7 @@ if (import.meta.main) {
     "4242",
   ).pipe(
     inMemoryInventory({ book: 3 }),
-    Payments.handle(({ totalCents }, resume) => resume(`ch_${totalCents}`)),
+    Payments.handle(({ totalCents }) => `ch_${totalCents}`),
     Emit.forEach(console.log),
     Fail.run,
     Kyoot.runSync,

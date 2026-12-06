@@ -382,8 +382,6 @@ test("sim: PCT finds a rare stale-cache bug that random scheduling mostly misses
   assert.ok(random * 3 <= pct, `random ${random} vs pct ${pct}`);
 });
 
-// A lost update: two fibers read, then write read + 1. One preemption (between a read and its
-// write) is the least that loses an increment; the extra fibers only add noise.
 const Read = effect<void, number>()("io/counter.read");
 const Write = effect<number, void>()("io/counter.write");
 const increment = Kyoot.gen(function* () {
@@ -485,7 +483,6 @@ test("format: a fiber's consecutive events share one name", () => {
   );
 });
 
-// Ordinary handlers can fail with a typed error, which the program can catch across forks.
 class NotFound {
   readonly _tag = "NotFound";
   readonly key: string;
@@ -535,7 +532,6 @@ test("sim: a typed handler failure is catchable and reaches a joined fiber", () 
   });
 });
 
-// The determinism guard: ambient time, randomness and timers throw while a simulation runs.
 const ambient = {
   "Date.now": () => Date.now(),
   "Math.random": () => Math.random(),

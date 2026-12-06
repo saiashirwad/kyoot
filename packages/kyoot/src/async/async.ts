@@ -1,5 +1,3 @@
-// The Async namespace: concurrency as data effects (answered by runPromise or Sim.run), and
-// promise interop for real I/O.
 export {
   all,
   fork,

@@ -1,7 +1,3 @@
-// An order flow that lives across requests. No paused step stays in memory between requests: each
-// request loads the order's journal, restores the step, applies the user's answer, and saves the
-// journal again. That is what lets it survive a restart.
-
 import { effect, Kyoot } from "../src/index.ts";
 import * as Journal from "../src/journal.ts";
 
@@ -26,14 +22,12 @@ export const order = Kyoot.gen(function* () {
   return `paid, receipt ${receipt}`;
 });
 
-// Stand-ins for a database and a payment provider.
 export const db = new Map<string, string>();
 export const charges: number[] = [];
 const charge = (cents: number) => (charges.push(cents), `ch_${charges.length}`);
 
 export type Reply = { readonly question: string } | { readonly result: string };
 
-/** One request from the user's browser: an answer to the last question, or nothing to start. */
 export function request(id: string, answer?: string | boolean): Reply {
   const journal: Journal.Entry[] = JSON.parse(db.get(id) ?? "[]");
   let step = Journal.step(order, journal);
@@ -44,7 +38,6 @@ export function request(id: string, answer?: string | boolean): Reply {
     else throw new Error(`unexpected answer to ${step.key}`);
   }
 
-  // The server answers this one itself. It's recorded, so a restore never charges twice.
   while (!step.done && step.key === "payments/charge") {
     step = step.resume(charge(step.payload.cents));
   }
@@ -61,7 +54,7 @@ if (import.meta.main) {
   console.log(request(id, "pen"));
   console.log(request(id, "done"));
   console.log(request(id, true));
-  console.log(request(id)); // asking again replays to the same result, without charging again
+  console.log(request(id));
   console.log("charges:", charges);
   console.log("journal:", JSON.parse(db.get(id)!));
 }

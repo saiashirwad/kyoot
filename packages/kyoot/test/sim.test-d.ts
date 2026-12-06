@@ -19,7 +19,6 @@ const child = Kyoot.gen(function* () {
   return n;
 });
 
-// fork types the handle by the child's value and failure, and its unhandled effects surface in the parent.
 const forked = Async.fork(child);
 type _forkValue = Expect<
   Equal<typeof forked extends Kyoot<infer A, any> ? A : never, Fiber<number, Nope>>
@@ -44,7 +43,6 @@ type _sleep = Expect<
 >;
 type _now = Expect<Equal<RowsOf<typeof Clock.now>, { "clock/now": Op<void, number> }>>;
 
-// Whatever a forked program leaves unhandled surfaces in the parent's row.
 const Count = Var.tag<number>()("count");
 const counting = Async.fork(Count.get());
 type _countRows = Expect<Equal<keyof RowsOf<typeof counting>, "fiber/fork" | "var/count/get">>;
@@ -53,12 +51,10 @@ type _countHandled = Expect<Equal<keyof RowsOf<typeof counted>, "fiber/fork">>;
 // @ts-expect-error var/count/get is still unhandled
 Sim.run(counting, { seed: 1 });
 
-// Promise interop can't run in a simulation.
 const viaPromise = Async.fromPromise(() => Promise.resolve(1));
 // @ts-expect-error Unhandled<"async">
 Sim.run(viaPromise, { seed: 1 });
 
-// Handlers cross forks automatically and satisfy both runPromise and Sim.run.
 const answerDb = Get.handle((key) => key.length);
 const r = Sim.run(joined.pipe(answerDb), { seed: 1 });
 const _exit: Sim.SimExit<Nope, number> = r.exit;
@@ -72,7 +68,6 @@ type _handledKeys = Expect<Equal<keyof RowsOf<typeof handled>, "fiber/fork">>;
 runPromise(handled);
 Sim.run(handled, { seed: 1 });
 
-// Handled inside the child, nothing is left over either.
 const handledInChild = Async.fork(Get("k").pipe(answerDb));
 type _childKeys = Expect<Equal<keyof RowsOf<typeof handledInChild>, "fiber/fork">>;
 runPromise(handledInChild);

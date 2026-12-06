@@ -9,7 +9,6 @@ import * as Tickets from "../examples/sim/tickets.ts";
 import * as Payments from "../examples/sim/payments.ts";
 import * as Rare from "../examples/sim/rare.ts";
 
-// One program, two drivers: a user effect, a fork, a timeout and a sleep.
 const Lookup = effect<string, number>()("users/lookup");
 const program = Kyoot.gen(function* () {
   const slow = yield* Async.fork(Lookup("slow"), { name: "slow" });

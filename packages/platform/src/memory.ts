@@ -49,7 +49,6 @@ export const fs =
         files.set(path, { data: before + data, mtime: new Date() });
       };
 
-      // Each op answers from the shared maps; a thrown FsError becomes a typed failure.
       const op =
         <N extends Name>(name: N, f: (p: Payload[N], path: string, fail: Fail) => Answer[N]) =>
         (p: Payload[N]) => {

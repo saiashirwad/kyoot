@@ -10,8 +10,6 @@ import * as Sim from "kyoot/sim";
 import { FileSystem, Memory } from "@kyoot/platform";
 import * as Node from "@kyoot/platform/node";
 
-// Two fibers read and append to one file. The same program runs on the real file system and under
-// the simulator, with ordinary Memory.fs / FileSystem handlers.
 const copyTwice = (from: string, to: string) =>
   Async.all(
     [0, 1].map(() =>
@@ -54,7 +52,7 @@ test("fs effects: Memory.fs fails with a typed FsError the program catches in si
   );
   assert.ok(caught.exit.ok);
   assert.deepEqual(caught.exit.value[0], ["NotFound:/nope", "data"]);
-  // Uncaught, it surfaces as the program's typed failure, not a defect.
+
   const failed = Sim.run(FileSystem.readFile("/nope").pipe(Memory.fs({})), { seed: 1 });
   assert.ok(!failed.exit.ok && failed.exit.cause._tag === "Fail");
   assert.ok(failed.exit.cause.error instanceof FileSystem.FsError);

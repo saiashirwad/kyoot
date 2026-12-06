@@ -46,8 +46,6 @@ class GenFrame implements Frame {
   }
 }
 
-// Handlers and masks are pushed once and never re-pushed, so `stack[f.index] === f` says whether f is live.
-// Everything a live frame's `prev` reaches is live too: popping it would have popped f first.
 class HandlerFrame implements Frame {
   readonly value?: undefined;
   readonly key: PropertyKey;
@@ -183,7 +181,6 @@ export class Machine {
     return this.run(budget);
   }
 
-  // Active non-"fail" handlers on this machine's stack (outermost first), respecting masks.
   snapshotHandlers(): ReadonlyArray<readonly [PropertyKey, OnOp]> {
     const stack = this.stack;
     const masks: Mask[] = [];
@@ -331,7 +328,7 @@ export class Machine {
       const entry = stack.pop();
       if (entry === undefined) {
         this.value = v;
-        // Dropping the backing store keeps V8 from pretenuring it: 25% on a 100-map runSync.
+
         stack.length = 0;
         this.handlers = undefined;
         this.mask = undefined;
@@ -378,8 +375,6 @@ export class Machine {
     return h;
   }
 
-  // Masks nest or are disjoint, and a mask hides [handler.index, index]. Walking handlers and masks
-  // downward together, a mask whose handler sits above the handler can't hide anything lower.
   private perform(key: PropertyKey, payload: unknown, skip: number): AnyKyoot | undefined {
     const stack = this.stack;
     const past = skip;

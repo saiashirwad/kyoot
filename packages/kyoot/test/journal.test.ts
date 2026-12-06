@@ -26,7 +26,6 @@ const order = Kyoot.gen(function* () {
   return ok ? `bought ${items.join(", ")}` : "cancelled";
 });
 
-// Simulates a restart: the journal goes through JSON, the paused step is thrown away.
 const restart = (journal: Journal.Entry[]): Journal.Entry[] => JSON.parse(JSON.stringify(journal));
 
 test("journal: a restored step pauses where the old one was and finishes the same way", () => {
@@ -58,7 +57,7 @@ test("journal: replay answers from the journal, so the host does no work twice",
   const host = (s: any): any => {
     while (!s.done) {
       calls.push(s.key);
-      if (calls.length === 2) return s; // pause after one answer
+      if (calls.length === 2) return s;
       s = s.resume("x");
     }
     return s;

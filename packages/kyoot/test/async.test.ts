@@ -212,7 +212,7 @@ for (const timing of ["before", "after"] as const) {
         Kyoot.gen(function* () {
           const fiber = yield* Async.fork(child);
           yield* Async.fromPromise(() => originalStarted.promise);
-          // Interrupt waits for the finalizer, which waits for us: interrupt from a helper fiber.
+
           yield* Async.fork(Async.interrupt(fiber));
           yield* Async.fromPromise(() => cleanupStarted.promise);
 

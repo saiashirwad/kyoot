@@ -4,11 +4,6 @@ import type { Err, FailRow, Result } from "../effects/fail.ts";
 import type { AnyKyoot, Kyoot } from "../model.ts";
 import type { Answer, MergeAll, Op, Payload, Row } from "../types.ts";
 
-// Concurrency as plain-data effects. A program forks, joins, interrupts and sleeps by performing
-// these; whoever drives it answers them: runPromise with real fibers and timers, Sim.run with a
-// seeded scheduler and virtual time. The program is the same either way.
-
-// A fiber is a plain handle. The phantom fields keep join's answer and failure typed.
 export interface Fiber<A, E = never> {
   readonly id: number;
   readonly name: string;
@@ -28,7 +23,7 @@ export interface ForkRequest {
 export type ConcurrencyRow = {
   "fiber/fork": Op<ForkRequest, Fiber<unknown, unknown>>;
   "fiber/join": Op<Fiber<unknown, unknown>, Exit<unknown, unknown>>;
-  // No fiber: interrupt the fiber performing it.
+
   "fiber/interrupt": Op<Fiber<unknown, unknown> | undefined, void>;
   "fiber/yield": Op<void, void>;
   "clock/sleep": Op<number, void>;
@@ -39,9 +34,6 @@ export type ConcurrencyKey = keyof ConcurrencyRow;
 
 type Ops<K extends ConcurrencyKey> = Pick<ConcurrencyRow, K>;
 
-// A forked fiber's typed failure becomes its Exit. Every other effect it leaves unhandled surfaces
-// in the parent's row and is answered by handlers above the fork (which cross fork automatically)
-// or by the driver.
 export type Bubbled<S> = S extends unknown ? Omit<S, "fail"> : never;
 
 export type FailOf<S> = Payload<S, "fail">;
@@ -56,17 +48,13 @@ export function fork<A, S extends Row>(
   return perform("fiber/fork", { program, name: options.name }) as never;
 }
 
-// Waits for the fiber and answers with its exit, whatever it was.
 export const wait = <A, E>(fiber: Fiber<A, E>) =>
   perform("fiber/join", fiber) as Kyoot<Exit<E, A>, Ops<"fiber/join">>;
 
-// Interrupts the fiber and waits until its finalizers have run. A no-op on a finished fiber.
 export const interrupt = (fiber: Fiber<unknown, unknown>) => perform("fiber/interrupt", fiber);
 
 const interruptSelf = perform("fiber/interrupt", undefined) as Kyoot<never, Ops<"fiber/interrupt">>;
 
-// Continues as the exit says: its value, its typed failure (re-failed here), its defect (re-thrown
-// here). An interrupted exit interrupts the fiber that reads it.
 export const fromExit = <E, A>(
   exit: Exit<E, A>,
 ): Kyoot<A, MergeAll<FailRow<E> | Ops<"fiber/interrupt">>> => {
@@ -81,7 +69,6 @@ export const fromExit = <E, A>(
   }
 };
 
-// Waits for the fiber and continues as it ended (see fromExit).
 export const join = <A, E>(
   fiber: Fiber<A, E>,
 ): Kyoot<A, MergeAll<Ops<"fiber/join" | "fiber/interrupt"> | FailRow<E>>> =>
@@ -107,8 +94,6 @@ type Outcome = Result<unknown, unknown>;
 
 const caught = (k: AnyKyoot) => Fail.run(k) as Kyoot<Outcome, {}>;
 
-// Forks every program; the first to end (with a value, a failure or a defect) wins and interrupts
-// the rest. Answers once every loser's finalizers have run.
 const first = (
   programs: ReadonlyArray<AnyKyoot>,
   names: ReadonlyArray<string | undefined> | undefined,
@@ -145,8 +130,6 @@ export function race<A, B, S1 extends Row, S2 extends Row>(
 
 type AllOptions = { readonly concurrency?: number; readonly names?: ReadonlyArray<string> };
 
-// Runs the programs concurrently (at most `concurrency` at a time) and answers their values in input
-// order. The first to fail or die interrupts the rest, and that failure is re-raised here.
 export function all<A, S extends Row = {}>(
   programs: ReadonlyArray<Kyoot<A, S>>,
   options: AllOptions = {},
@@ -160,7 +143,7 @@ export function all<A, S extends Row = {}>(
     const fibers: Fiber<unknown, unknown>[] = [];
     let next = workers;
     let stopped: Outcome | undefined;
-    // Worker w runs item w first, then whatever is next.
+
     const worker = (w: number) =>
       gen(function* () {
         for (let i = w; stopped === undefined && i < n; i = next++) {
@@ -188,8 +171,6 @@ export function all<A, S extends Row = {}>(
 
 type TimeoutOptions = { readonly name?: string };
 
-// Races the program against a sleep that fails with Timeout. Built only from the effects above, so
-// it runs on real time under runPromise and on virtual time under Sim.run.
 export function timeout<A, S extends Row>(
   ms: number,
   program: Kyoot<A, S>,

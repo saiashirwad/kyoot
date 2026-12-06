@@ -71,7 +71,6 @@ type Failing = { fail: RowOp<FsError, never> };
 
 export type FsRow = { [N in Name as `fs/${N}`]: RowOp<Payload[N], Answer[N]> };
 
-// One effect per operation: handle or intercept all of them, or just the ones you care about.
 export const ops = service("fs", {
   readFile: effect<Payload["readFile"], Answer["readFile"], Failing>(),
   writeFile: effect<Payload["writeFile"], Answer["writeFile"], Failing>(),
@@ -84,10 +83,8 @@ export const ops = service("fs", {
   rename: effect<Payload["rename"], Answer["rename"], Failing>(),
 });
 
-// Handle every operation at once; one call, so the handlers can share state.
 export const handle = ops.handle;
 
-// Intercept only the operations given; the rest pass through untouched.
 export const intercept = ops.intercept;
 
 export const readFile = (path: string) => ops.readFile({ path });

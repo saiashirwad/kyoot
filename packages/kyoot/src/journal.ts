@@ -1,18 +1,8 @@
-// A journal makes a paused step survive a restart. Each answer the host gives is appended to the
-// journal; `step(program, journal)` re-runs the program from the start, answers the effects it
-// reaches from the journal, and returns the step paused where the journal ends. The program does no
-// IO itself, so re-running it only rebuilds where it was.
-//
-// Replay needs the program to ask the same questions in the same order each run. Handlers inside the
-// program run again on replay, so anything that touches the outside world must be left for the host
-// to answer. Each run is guarded like Sim: Date.now(), Math.random() and friends throw.
-
 import type { AnyKyoot, Kyoot } from "./model.ts";
 import { guarded } from "./sim/guard.ts";
 import { type Done, step as start } from "./step.ts";
 import type { Answer, Payload, Row } from "./types.ts";
 
-/** One answer the host gave: the effect it answered, and how. */
 export type Entry =
   | {
       readonly key: string;
@@ -29,17 +19,15 @@ export type Entry =
   | { readonly key: string; readonly payload: unknown; readonly kind: "cancel" };
 
 export interface Options {
-  /** Make Date.now(), Math.random(), timers and the like throw while the program runs. Default true. */
   readonly guard?: boolean;
-  /** Whether a payload on replay matches the recorded one. Default: equal as JSON. */
+
   readonly same?: (key: string, now: unknown, recorded: unknown) => boolean;
 }
 
-/** The program asked for something other than what the journal recorded, at entry `index`. */
 export class Diverged extends Error {
   readonly index: number;
   readonly recorded: Entry;
-  /** What the program did instead: asked for another effect or payload, or finished. */
+
   readonly actual:
     | { readonly key: PropertyKey; readonly payload: unknown }
     | { readonly done: true };
@@ -71,7 +59,7 @@ interface PendingAt<A, S extends Row, K extends keyof S> {
   readonly payload: Payload<S, K>;
   resume(value: Answer<S, K>): JournalStep<A, S>;
   raise(error: unknown): JournalStep<A, S>;
-  /** Cancels the program: runs its cleanup, and records that it was cancelled. */
+
   cancel(): JournalStep<undefined, S>;
 }
 
@@ -154,7 +142,7 @@ class Journaled {
     }
     this.inner = undefined;
     const entry = { key: this.key, payload: this.payload, ...how } as Entry;
-    // Recorded before the program runs on, so a restore replays whatever this answer leads to.
+
     this.journal.push(entry);
     return wrap(
       this.run(() => apply(inner, entry)),
@@ -167,11 +155,6 @@ class Journaled {
 const wrap = (s: AnyStep, journal: Entry[], run: Run): AnyStep =>
   s.done ? s : new Journaled(s, journal, run);
 
-/**
- * Steps through `program`, appending each answer to `journal`. A journal that already has entries
- * is replayed first, so this both starts a program (empty journal) and restores one.
- * Throws `Diverged` if the program no longer asks what the journal recorded.
- */
 export function step<A, S extends Row>(
   program: Kyoot<A, S>,
   journal: Entry[] = [],

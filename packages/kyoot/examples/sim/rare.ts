@@ -1,14 +1,3 @@
-/**
- * A stale cache that only a rare interleaving leaves behind.
- *
- * refresh reads the config version, loads that version's data and caches it. update bumps the version
- * and, after a slow broadcast to its peers, invalidates the cache. If all of that lands between
- * refresh's read and its write, the cache keeps the old data under the old version, forever. It
- * takes two specific preemptions among ~200 steps (the request handlers only add noise), so random
- * scheduling almost never gets there. PCT does, within a few hundred runs.
- *
- *   node packages/kyoot/examples/sim/rare.ts
- */
 import { effect, Kyoot, service, type Row } from "../../src/index.ts";
 import { Async, runPromise } from "../../src/async/index.ts";
 import * as Sim from "../../src/sim/index.ts";
@@ -58,7 +47,6 @@ type Config = {
   readonly cached: { readonly version: number; readonly data: string } | undefined;
 };
 
-// Fresh in-memory handlers per run.
 export const withStore = () => {
   let version = 1;
   let cached: { version: number; data: string } | undefined;
@@ -79,7 +67,6 @@ export const withStore = () => {
     .map((): Config => ({ version, cached }));
 };
 
-// Live handlers for the same keys: the state lives in the returned object, each call is a promise.
 export const live = () => {
   const state = {
     version: 1,
@@ -103,14 +90,12 @@ export const live = () => {
   return { state, handlers };
 };
 
-// Runs the program for real and checks the same invariant.
 export const runLive = async () => {
   const { state, handlers } = live();
   await runPromise(program.pipe(handlers));
   return current(state);
 };
 
-// The invariant: once everything has settled, the cache is empty or current.
 const current = (c: Config) =>
   c.cached === undefined ||
   c.cached.version === c.version ||
@@ -149,7 +134,7 @@ if (import.meta.main) {
   if (shrunk === undefined) throw new Error("expected a shrunk run");
   console.log(`\n${found.strategy}, seed ${found.seed}: ${found.reason}`);
   console.log(`${Sim.showShrink(shrunk)}\n`);
-  // Only the interesting steps: skip the audit and request noise.
+
   const noise = /^(audit|cache\/get)/;
   console.log(
     Sim.format(shrunk.result.trace.filter((e) => !noise.test(e.what))).replace(/^/gm, "    "),

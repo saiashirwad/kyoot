@@ -19,8 +19,6 @@ export interface TraceEvent {
   readonly what: string;
 }
 
-// Keys the scheduler answers itself. Everything else must be handled by ordinary Kyoot handlers
-// (which cross forks automatically). Promise interop ("async") cannot run in a simulation.
 export type SimKey = ConcurrencyKey | "random" | "fail";
 
 export type Simulable<S extends Row> = Only<S, SimKey>;
@@ -30,24 +28,21 @@ export type SimProgram<A, S extends Row> =
   | (() => Kyoot<A, S> & Simulable<S>);
 
 export interface RunOptions {
-  // Seeds the strategy and Random.next().
   readonly seed: number;
-  // Who runs next (default: Sim.random()). Sim.replay(choices) reruns a recorded schedule.
+
   readonly strategy?: Strategy;
-  // Scheduling decisions before giving up with StepLimit (a livelock guard).
+
   readonly maxSteps?: number;
-  // While it runs, Date.now, Math.random, timers, fetch and crypto randomness throw (they would
-  // break determinism). Default true; false lets them through.
+
   readonly guard?: boolean;
 }
 
 export interface SimResult<A, E> {
   readonly seed: number;
   readonly strategy: string;
-  // The scheduler's choice at each step (an index into the runnable fibers): Sim.replay(choices).
+
   readonly choices: ReadonlyArray<number>;
-  // The fiber id that ran at each step, and how many of those steps switched away from a fiber that
-  // could have kept running (the preemptions; switching because it blocked is free).
+
   readonly schedule: ReadonlyArray<number>;
   readonly preemptions: number;
   readonly exit: SimExit<E, A>;
@@ -84,19 +79,6 @@ interface FiberState {
 
 const INTERRUPTED: Exit<never, never> = { ok: false, cause: { _tag: "Interrupted" } };
 
-/**
- * Runs a program and every fiber it forks on one thread, with a seeded scheduler.
- *
- * - Every effect a fiber performs (including handled service ops) is a scheduling point: the fiber
- *   goes back to the runnable set and the seed picks who runs next.
- * - Time is virtual: it only moves when no fiber can run, straight to the next sleeper's deadline.
- * - Nothing runnable and nobody sleeping, but main is not done: a Deadlock, reported with what each
- *   fiber waits on.
- * - Structured concurrency: when a fiber's body ends, its unfinished children are interrupted, and
- *   the fiber counts as done only once all of them are.
- * - Handlers cross forks automatically, so ordinary Kyoot handlers (using Clock.sleep, Random.next,
- *   Fail.fail, etc.) work identically under Sim.run and runPromise.
- */
 export function run<A, S extends Row>(
   program: SimProgram<A, S>,
   options: RunOptions,
@@ -172,7 +154,6 @@ function simulate<A, S extends Row>(
     if (parent.status === "draining" && parent.children.size === 0) complete(parent);
   };
 
-  // The body ended; children go first (structured concurrency), then the fiber completes.
   const finish = (f: FiberState, exit: Exit<unknown, unknown>) => {
     f.exit = f.interrupting ? INTERRUPTED : exit;
     if (f.children.size === 0) return complete(f);
@@ -394,8 +375,6 @@ export const showExit = (exit: SimExit<unknown, unknown>): string => {
   }
 };
 
-// One line per event: virtual time (left out when it never moved), fiber, what it did. Consecutive
-// events of one fiber show its name once (collapse: false repeats it).
 export const format = (
   trace: ReadonlyArray<TraceEvent>,
   options: { readonly collapse?: boolean } = {},

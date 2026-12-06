@@ -1,5 +1,3 @@
-// Deterministic simulation: runs concurrency effects from kyoot/async on a seeded scheduler.
-// import * as Sim from "kyoot/sim"
 export { bounded, pct, random, replay } from "./strategy.ts";
 export type { Chooser, Strategy } from "./strategy.ts";
 export { format, run, showExit, showTime } from "./scheduler.ts";

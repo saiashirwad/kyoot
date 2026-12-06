@@ -17,9 +17,8 @@ export interface Cost {
 }
 
 export interface Shrunk<A, E> {
-  // The smallest failing run found: same seed, rerun it with Sim.replay(result.choices).
   readonly result: SimResult<A, E>;
-  // Candidate schedules tried.
+
   readonly runs: number;
   readonly before: Cost;
   readonly after: Cost;
@@ -33,9 +32,9 @@ export type Explored<A, E> =
       readonly seed: number;
       readonly strategy: string;
       readonly reason: string;
-      // The first failing run as found.
+
       readonly result: SimResult<A, E>;
-      // Its minimal failing schedule (unless explore was given shrink: false).
+
       readonly shrunk?: Shrunk<A, E>;
     };
 
@@ -48,9 +47,6 @@ const verdictOf = <A, E>(check: Check<A, E> | undefined, r: SimResult<A, E>) =>
 type Pins = ReadonlyMap<string, number>;
 const pinKey = (fiber: number, taken: number) => `${fiber}:${taken}`;
 
-// Stay on the running fiber while it can run (else the first runnable), except where a pin says
-// "after fiber p's k-th step, run fiber f". Pins name the switch, not the step number, so they keep
-// their meaning when other switches are dropped. Notes the pins that changed the default.
 const guided = (pins: Pins, used: Map<string, number>): Strategy => ({
   name: "shrink",
   chooser: () => {
@@ -72,17 +68,10 @@ const guided = (pins: Pins, used: Map<string, number>): Strategy => ({
 
 type ShrinkOptions<A, S extends Row> = Omit<RunOptions, "seed" | "strategy"> & {
   readonly check?: Check<A, FailOf<S>>;
-  // Most candidate runs to try (default 500).
+
   readonly maxRuns?: number;
 };
 
-/**
- * Finds a smaller schedule that still fails. A schedule is described by its context switches: by
- * default a fiber keeps running until it blocks or ends, and each pin forces another fiber to run
- * after a given step of the current one. The pins of the failing run are delta-debugged (ddmin):
- * drop chunks of them, rerun from scratch with the same seed, and keep the result only if `check`
- * still rejects it and it has no more preemptions and no more steps.
- */
 export function shrink<A, S extends Row>(
   program: SimProgram<A, S>,
   failing: SimResult<A, FailOf<S>>,
@@ -97,7 +86,6 @@ export function shrink<A, S extends Row>(
   let runs = 0;
   const tried = new Map<string, SimResult<A, FailOf<S>> | undefined>();
 
-  // Runs a candidate; answers it (with the pins that mattered) if it still fails.
   const attempt = (pins: Pins) => {
     const key = [...pins].join(";");
     if (tried.has(key) || runs >= maxRuns) return;
@@ -132,7 +120,6 @@ export function shrink<A, S extends Row>(
     (r.preemptions < best.preemptions ||
       (r.preemptions === best.preemptions && r.steps <= best.steps));
 
-  // Accepts a candidate pin list if it still fails and is no worse than the best so far.
   const take = (candidate: Array<[string, number]>) => {
     const hit = attempt(new Map(candidate));
     if (hit === undefined || !better(hit.result)) return false;
@@ -141,7 +128,6 @@ export function shrink<A, S extends Row>(
     return true;
   };
 
-  // ddmin: drop chunks of the pins, halving the chunk size until single pins.
   const dropPins = () => {
     let n = 2;
     while (pins.length > 0 && runs < maxRuns) {
@@ -161,13 +147,12 @@ export function shrink<A, S extends Row>(
     }
   };
 
-  // Merge two switches into one: p -> q then q -> r becomes p -> r.
   const mergePins = () => {
     for (let i = 0; i < pins.length; i++) {
       for (let j = i + 1; j < pins.length; j++) {
         const merged = pins.filter((_, k) => k !== j);
         merged[i] = [pins[i]![0], pins[j]![1]];
-        // Also without the switches before it: they may only have been there to set it up.
+
         if (take(merged) || take(merged.slice(i))) return true;
       }
     }
@@ -177,8 +162,6 @@ export function shrink<A, S extends Row>(
   do dropPins();
   while (runs < maxRuns && mergePins());
 
-  // Then move each switch as early as it still fails: the race reads best with the fewest steps
-  // between the two sides.
   for (let i = 0; i < pins.length; i++) {
     for (;;) {
       const [fiber, taken] = pins[i]![0].split(":").map(Number) as [number, number];
@@ -194,13 +177,6 @@ export function shrink<A, S extends Row>(
   return { result: best, runs, before, after: cost(best) };
 }
 
-/**
- * Runs the program once per seed (from scratch each time) and stops at the first run `check`
- * rejects. `check` returns true to pass, or false / a reason to fail; by default a run passes when
- * main ended with a value. Rerun the reported seed (and strategy) with Sim.run to get the same
- * trace back, or replay result.choices. The failing run is then shrunk to a minimal schedule
- * (`shrunk`), unless `shrink: false`.
- */
 export function explore<A, S extends Row>(
   program: SimProgram<A, S>,
   options: Omit<RunOptions, "seed"> & {

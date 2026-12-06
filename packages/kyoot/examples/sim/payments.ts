@@ -1,18 +1,3 @@
-/**
- * Hours of retries in milliseconds: timeouts, backoff and a flaky gateway under virtual time.
- *
- * pay() charges an order through a payment gateway, giving each attempt 10s (Async.timeout) and
- * retrying 503s and timeouts with exponential backoff (30s, 1m, 2m, ... up to an hour). The fake
- * gateway is an ordinary Kyoot handler using Random.next() and Clock.sleep(): sometimes it answers
- * 503, and sometimes it charges the card but then hangs for two hours (a lost response). Every run
- * spans minutes to hours of simulated time and finishes at once, because Sim only moves the clock
- * when every fiber is waiting.
- *
- * The hang exposes a real bug: the charge went through, the client timed out and retried, and the
- * customer paid twice. Sending an idempotency key with every attempt fixes it.
- *
- *   node packages/kyoot/examples/sim/payments.ts
- */
 import { effect, Kyoot, type Row } from "../../src/index.ts";
 import * as Fail from "../../src/effects/fail.ts";
 import * as Random from "../../src/effects/random.ts";
@@ -39,8 +24,6 @@ const pay = (order: string, cents: number, options: { readonly idempotent: boole
     return yield* Fail.fail(new GaveUp());
   });
 
-// The fake gateway: 30% quick 503, 20% charges then hangs for 2h, else charges in 300ms.
-// A request with an idempotency key it has already seen is answered without charging again.
 export const withGateway =
   <A, S extends Row>(program: Kyoot<A, S>) =>
   () => {
@@ -76,8 +59,6 @@ export const chargedOnce = (
 export const naive = pay("order-42", 4_999, { idempotent: false });
 export const safe = pay("order-42", 4_999, { idempotent: true });
 
-// A live gateway for the same key: a real 5ms round trip that always charges. Handlers cross forks
-// automatically, including the one Async.timeout forks for each attempt.
 export const liveGateway = () => {
   const charges: string[] = [];
   const handlers = <A, S extends Row>(k: Kyoot<A, S>) =>

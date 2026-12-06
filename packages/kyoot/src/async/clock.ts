@@ -3,9 +3,6 @@ import type { Kyoot } from "../model.ts";
 import type { MergeAll, Op, Row } from "../types.ts";
 import { fromPromise, type AsyncRow } from "./promise.ts";
 
-// Time is two data effects, clock/sleep and clock/now. runPromise answers them with real timers and
-// Sim.run with virtual time, so most programs need no clock handler at all. The handlers below
-// replace the driver's answer for one subtree.
 const clock = service("clock", {
   sleep: effect<number, void>(),
   now: effect<void, number>(),
@@ -21,7 +18,6 @@ type Handled<A, S extends Row, R extends Row = {}> = Kyoot<A, MergeAll<Omit<S, C
 
 export const intercept = clock.intercept;
 
-// Sleeps finish at once and add up; answers [value, elapsed].
 export const virtual = <A, S extends Row & Partial<ClockRow>>(
   k: Kyoot<A, S>,
 ): Handled<readonly [A, number], S> =>
@@ -51,9 +47,6 @@ const flush = () =>
     typeof setImmediate === "function" ? setImmediate(r) : setTimeout(r, 0),
   );
 
-// A clock whose time moves only by advance(). State lives in the returned object, so one clock can be
-// installed in the parent and in every fork (Async.provide, or fork's provide). Sleeps park until
-// time reaches them.
 export const manual = (): ManualClock => {
   let now = 0;
   const sleepers = new Set<{ readonly at: number; readonly wake: () => void }>();
@@ -76,7 +69,7 @@ export const manual = (): ManualClock => {
           now: () => now,
         }),
       ) as never,
-    // Wakes sleepers in deadline order, letting woken fibers run (and sleep again) before moving on.
+
     async advance(ms) {
       const target = now + ms;
       await flush();

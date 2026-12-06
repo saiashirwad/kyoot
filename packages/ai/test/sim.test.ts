@@ -6,8 +6,6 @@ import { Async, Clock } from "kyoot/async";
 import * as Sim from "kyoot/sim";
 import { AI, Model, type Completion } from "@kyoot/ai";
 
-// The model is an ordinary effect (ai/model): a provider handles it in production, and an ordinary
-// handler using Clock.sleep fakes it in virtual time under Sim.run.
 const agent = Async.timeout(30_000, AI.ask("Will it rain?").pipe(Emit.discard)).pipe(Fail.run);
 const model = (ms: number) =>
   Model.handle(() => Clock.sleep(ms).map((): Completion => ({ text: "Yes.", toolCalls: [] })));

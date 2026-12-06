@@ -75,7 +75,6 @@ export const succeed = <A>(value: A): Kyoot<A, {}> => new KyootImpl("pure", valu
 
 export const unit: Kyoot<void, {}> = succeed(undefined);
 
-// Lazy side effect: f runs each time the program runs; a throw is a defect at that point.
 export const sync = <A>(f: () => A): Kyoot<A, {}> => unit.map(f) as never;
 
 export const raise = (error: unknown): Kyoot<never, {}> => new KyootImpl("raise", error);
@@ -128,8 +127,6 @@ export type Intercept<K extends string, P, A, C extends Row = {}> = <Ret extends
 export const makeHandler = (key: PropertyKey, self: AnyKyoot, onOp: OnOp): AnyKyoot =>
   new KyootImpl("handler", self, key, onOp);
 
-// A direct handler: returns a plain value (fast path, no mask) or a Kyoot whose value resumes
-// the caller and whose typed failures land at the perform site.
 const makeDirect = (direct: (payload: any) => unknown): OnOp => {
   const onOp: OnOp = () => unit;
   onOp.direct = direct;
@@ -155,8 +152,6 @@ export const makeIntercept = <K extends string, P, A, C extends Row = {}>(
   };
 };
 
-// Rows introduced by a direct handler, minus any declared site-injected effects C (such as fail)
-// that are already tracked in the caller's row at the perform site.
 type DirectRows<R, C> =
   R extends Kyoot<any, infer S>
     ? [keyof C] extends [never]
@@ -237,7 +232,6 @@ export const effect = <P, A, C extends Row = {}>(): EffectSpec<P, A, C> =>
     });
   }) as EffectSpec<P, A, C>;
 
-// A declared effect, as effect<P, A, C>()(key) returns it.
 type Declared = {
   readonly key: string;
   readonly handle: (...args: never) => unknown;
@@ -246,7 +240,6 @@ type Declared = {
 } & ((payload: never) => AnyKyoot);
 type Effects = Record<string, Declared>;
 
-// The runtime view of a declared effect, for the loops below.
 type Wrap = (k: AnyKyoot) => AnyKyoot;
 type Loose = {
   readonly key: string;
@@ -261,9 +254,8 @@ type HandlerIn<E extends Declared> = (
   payload: PayloadIn<E>,
 ) => AnswerIn<E> | Kyoot<AnswerIn<E>, any>;
 
-// One handler per effect, keyed by the same names; payload and answer come from the declarations.
 type Handlers<Es extends Effects> = { [N in keyof Es]: HandlerIn<Es[N]> };
-// The row of a group: each effect's key mapped to its operation. Used to check the program's row.
+
 type RowOf<Es extends Effects> = {
   [N in keyof Es as Es[N]["key"]]?: Op<PayloadIn<Es[N]>, AnswerIn<Es[N]>>;
 };
@@ -272,8 +264,6 @@ type DirectRowsOf<Es extends Effects, H extends Handlers<Es>> = {
   [N in keyof Es]: DirectRows<ReturnOf<H[N]>, SiteRowIn<Es[N]>>;
 }[keyof Es];
 
-// Handles a group of declared effects at once: one direct handler per effect, keyed by the same
-// names. Plain return values take the fast path; Kyoot returns perform their effects and resume.
 type HandleAll<Es extends Effects, H extends Handlers<Es>> = <B, S extends Row & RowOf<Es>>(
   k: Kyoot<B, S>,
 ) => Kyoot<B, MergeAll<Omit<S, Es[keyof Es]["key"]> | DirectRowsOf<Es, H>>>;
@@ -286,7 +276,6 @@ const handleAll =
       k as AnyKyoot,
     ) as never;
 
-// Interceptors for some of a group's effects, keyed by name; the rest pass through untouched.
 type Interceptors<Es extends Effects> = {
   [N in keyof Es]?: Parameters<Es[N]["intercept"]>[0];
 };

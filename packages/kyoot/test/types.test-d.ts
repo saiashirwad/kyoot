@@ -37,7 +37,7 @@ type _mixedValue = Expect<Equal<typeof mixed extends KyootT<infer A, any> ? A : 
 
 // @ts-expect-error runSync rejects clock rows
 Kyoot.runSync(Clock.sleep(1));
-// runPromise answers clock/sleep itself.
+
 const sleptLive: Promise<void> = runPromise(Clock.sleep(1));
 
 // @ts-expect-error runSync names every unhandled key: Unhandled<"fail" | "async" | "clock/sleep" | "sync">
@@ -213,15 +213,14 @@ const needsGreeter = Kyoot.gen(function* () {
   yield* Clock.sleep(1);
   return 1;
 });
-// A fork leaves what its program doesn't handle (but its failure) in the parent's row: the driver
-// must answer it for every fiber, so runPromise still asks for a greeter handler.
+
 const forkedNeedy = Async.fork(needsGreeter);
 type _needyKeys = Expect<
   Equal<keyof RowsOf<typeof forkedNeedy>, "fiber/fork" | "env/greeter" | "clock/sleep">
 >;
 // @ts-expect-error runPromise names what no handler answers: Unhandled<"env/greeter">
 runPromise(forkedNeedy);
-// Handlers cross forks automatically, so a plain handler removes the child's effect from the row.
+
 const providedNeedy = forkedNeedy.pipe(Greeter.provide({ greet: (n) => n }));
 type _providedNeedyKeys = Expect<
   Equal<keyof RowsOf<typeof providedNeedy>, "fiber/fork" | "clock/sleep">
@@ -357,7 +356,6 @@ Echo.handle((_p: number) => "x");
 // @ts-expect-error an annotated resume must match the declaration
 Echo.control((_p, resume: Resume<number>) => resume(1));
 
-// service checks each handler against its own declaration.
 const Group = service("group", {
   peek: effect<void, number>(),
   poke: effect<string, void>(),
@@ -373,7 +371,7 @@ const grouped = both.pipe(
   }),
 );
 type _grouped = Expect<Equal<RowsOf<typeof grouped>, {}>>;
-// a handler's program adds its row
+
 const logging = both.pipe(
   Group.handle({
     peek: () => Fail.fail("no" as const),

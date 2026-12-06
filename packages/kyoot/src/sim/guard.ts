@@ -1,9 +1,3 @@
-// While a simulation runs, the ambient sources of nondeterminism throw instead of answering. A
-// program reaches time, randomness and I/O only through effects; this catches the ones that slip
-// through (Date.now(), Math.random(), a stray setTimeout). It guards the run only: code that ran
-// before it (module-level code, the world's closures created elsewhere) and code the globals don't
-// cover (new Date(), Intl, a captured reference to Date.now) is not checked.
-
 type Target = {
   readonly owner: object;
   readonly key: string;
@@ -45,7 +39,6 @@ const trip = (t: Target, where: string) => () => {
   );
 };
 
-/** Runs f with the nondeterministic globals replaced by ones that throw; always restores them. */
 export const guarded = <A>(f: () => A, where = "Sim.run"): A => {
   const saved: Array<readonly [Target, PropertyDescriptor | undefined]> = [];
   try {
@@ -59,9 +52,7 @@ export const guarded = <A>(f: () => A, where = "Sim.run"): A => {
           enumerable: own?.enumerable ?? false,
         });
         saved.push([t, own]);
-      } catch {
-        // A global that can't be replaced is left alone.
-      }
+      } catch {}
     }
     return f();
   } finally {

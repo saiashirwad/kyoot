@@ -1,28 +1,11 @@
-/**
- * The last concert ticket: a check-then-act race that ordinary tests miss.
- *
- * buyTicket reads how many tickets are left, charges the card, then writes the new count. Each step
- * is an ordinary declared effect (db/get, payments/charge, ...): in production a handler answers it
- * with an await on a real database or payment API. Run alone, or one fan after the other, it is
- * correct. Run two fans at once and, in some interleavings, both read "1 left" and both are charged
- * for the same seat.
- *
- * Sim.explore runs the program under 1000 seeded schedules, finds one that oversells, prints the
- * interleaving, replays the seed to show it reproduces exactly, then checks a compare-and-set fix.
- * Finally the very same programs run under runPromise, on real fibers, against live handlers.
- *
- *   node packages/kyoot/examples/sim/tickets.ts
- */
 import { effect, Kyoot, service, type Row } from "../../src/index.ts";
 import { Async, runPromise } from "../../src/async/index.ts";
 import * as Sim from "../../src/sim/index.ts";
 
-// The outside world, declared as ordinary effects. Handlers cross forks automatically, so the same
-// program runs under Sim.run (with in-memory handlers) and under runPromise (with live handlers).
 const Db = service("db", {
   get: effect<string, number>(),
   set: effect<{ key: string; value: number }, void>(),
-  // Writes only if the value is still `expected`; answers whether it did.
+
   cas: effect<{ key: string; expected: number; value: number }, boolean>(),
 });
 const Charge = effect<{ fan: string; cents: number }, void>()("payments/charge");
@@ -36,7 +19,6 @@ export const buyTicket = (fan: string) =>
     return `${fan}: got a ticket`;
   });
 
-// Fixed: claim the seat atomically first (retrying if someone else got there), then charge.
 export const buyTicketSafely = (fan: string) =>
   Kyoot.gen(function* () {
     while (true) {
@@ -59,7 +41,6 @@ export const atTheSameTimeSafely = Async.all(
   names,
 );
 
-// Fresh in-memory handlers per run: one ticket left, and a ledger of charges.
 export const withStore =
   <A, S extends Row>(program: Kyoot<A, S>) =>
   () => {
@@ -77,8 +58,6 @@ export const withStore =
       .map((value) => ({ value, charged }));
   };
 
-// Live handlers for the same keys: an in-memory store behind a promise and a millisecond of real
-// latency, the shape a database or payments client has. Handlers cross forks automatically.
 export const live = () => {
   const db = new Map([["tickets", 1]]);
   const charged: string[] = [];
@@ -97,7 +76,6 @@ export const live = () => {
   return { charged, handlers };
 };
 
-// Runs the two fans for real: runPromise gives each one a real fiber.
 export const runLive = async (options: { readonly safely?: boolean } = {}) => {
   const { charged, handlers } = live();
   const value = options.safely
@@ -106,7 +84,6 @@ export const runLive = async (options: { readonly safely?: boolean } = {}) => {
   return { value, charged };
 };
 
-// The invariant: never charge more fans than there were tickets.
 export const noOversell = (r: Sim.SimResult<{ readonly charged: readonly string[] }, unknown>) =>
   !r.exit.ok ||
   r.exit.value.charged.length <= 1 ||

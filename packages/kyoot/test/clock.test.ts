@@ -50,10 +50,7 @@ test("Clock.manual: sleeps wait for advance and time is shared with forks", asyn
   const seen: string[] = [];
   const p = runPromise(
     Kyoot.gen(function* () {
-      const f = yield* Async.fork(
-        nap(20).map(() => seen.push("child")),
-        { provide: (k) => k.pipe(clock.handler) },
-      );
+      const f = yield* Async.fork(nap(20).map(() => seen.push("child")));
       yield* nap(10);
       seen.push("parent");
       yield* Async.join(f);
@@ -83,11 +80,7 @@ test("Clock.manual: a woken fiber that sleeps again inside the window is woken t
 
 test("timeout with Clock.manual: fires without real waiting", async () => {
   const clock = Clock.manual();
-  const p = runPromise(
-    Async.timeout(1_000_000, nap(2_000_000), { provide: (k) => k.pipe(clock.handler) }).pipe(
-      Fail.run,
-    ),
-  );
+  const p = runPromise(Async.timeout(1_000_000, nap(2_000_000)).pipe(clock.handler, Fail.run));
   await clock.advance(1_000_000);
   const r = await p;
   assert.ok(!r.ok && r.cause._tag === "Fail" && r.cause.error instanceof Async.Timeout);
@@ -95,9 +88,7 @@ test("timeout with Clock.manual: fires without real waiting", async () => {
 
 test("timeout with Clock.manual: the fast path wins", async () => {
   const clock = Clock.manual();
-  const p = runPromise(
-    Async.timeout(1_000, nap(10), { provide: (k) => k.pipe(clock.handler) }).pipe(Fail.orThrow),
-  );
+  const p = runPromise(Async.timeout(1_000, nap(10)).pipe(clock.handler, Fail.orThrow));
   await clock.advance(10);
   assert.equal(await p, "done");
 });
@@ -106,9 +97,7 @@ test("timeout's sleep goes through the provided clock, so intercepts see it", as
   const seen: number[] = [];
   const clock = Clock.manual();
   const spy = Clock.intercept({ sleep: (ms, next) => (seen.push(ms), next(ms)) });
-  const p = runPromise(
-    Async.timeout(40, nap(10_000), { provide: (k) => k.pipe(spy, clock.handler) }).pipe(Fail.run),
-  );
+  const p = runPromise(Async.timeout(40, nap(10_000)).pipe(spy, clock.handler, Fail.run));
   await clock.advance(40);
   const r = await p;
   assert.deepEqual(

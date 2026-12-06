@@ -62,13 +62,8 @@ type _timedKeys = Expect<Equal<keyof RowsOf<typeof timed>, Spawning | "clock/sle
 type _timedFail = Expect<Equal<Payload<RowsOf<typeof timed>, "fail">, Async.Timeout>>;
 
 const testClock = Clock.manual();
-const timedTest = Async.timeout(100, Clock.sleep(1), { provide: (k) => k.pipe(testClock.handler) });
+const timedTest = Async.timeout(100, Clock.sleep(1)).pipe(testClock.handler);
 type _timedTestKeys = Expect<Equal<keyof RowsOf<typeof timedTest>, Spawning | "async" | "fail">>;
-// Without a clock in provide, the driver answers the sleep: it stays in the row.
-const timedPlain = Async.timeout(100, Clock.sleep(1), { provide: (k) => k });
-type _timedPlainKeys = Expect<
-  Equal<keyof RowsOf<typeof timedPlain>, Spawning | "clock/sleep" | "fail">
->;
 
 const greeted = Kyoot.gen(function* () {
   const g = yield* Greeter;
@@ -222,15 +217,12 @@ const needsGreeter = Kyoot.gen(function* () {
 // must answer it for every fiber, so runPromise still asks for a greeter handler.
 const forkedNeedy = Async.fork(needsGreeter);
 type _needyKeys = Expect<
-  Equal<
-    keyof RowsOf<typeof forkedNeedy>,
-    "fiber/fork" | "env/greeter" | "fork/env/greeter" | "clock/sleep"
-  >
+  Equal<keyof RowsOf<typeof forkedNeedy>, "fiber/fork" | "env/greeter" | "clock/sleep">
 >;
 // @ts-expect-error runPromise names what no handler answers: Unhandled<"env/greeter">
 runPromise(forkedNeedy);
-// Async.provide installs it in the program and in every fiber it forks.
-const providedNeedy = forkedNeedy.pipe(Async.provide(Greeter.provide({ greet: (n) => n })));
+// Handlers cross forks automatically, so a plain handler removes the child's effect from the row.
+const providedNeedy = forkedNeedy.pipe(Greeter.provide({ greet: (n) => n }));
 type _providedNeedyKeys = Expect<
   Equal<keyof RowsOf<typeof providedNeedy>, "fiber/fork" | "clock/sleep">
 >;

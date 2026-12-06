@@ -6,7 +6,6 @@ export {
   fromExit,
   interrupt,
   join,
-  provide,
   race,
   timeout,
   Timeout,

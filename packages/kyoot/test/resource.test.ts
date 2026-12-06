@@ -441,12 +441,9 @@ test("Resource: async opens release in LIFO order", async () => {
 });
 
 const Note = effect<string, void>()("io/note");
-const notes = () => {
-  const seen: string[] = [];
-  return { seen, "io/note": (s: string) => void seen.push(s) };
-};
 
-test("Resource under Sim.run: a resource opened through a world effect is released", () => {
+test("Resource under Sim.run: a resource opened through an effect is released", () => {
+  const seen: string[] = [];
   const res = (name: string) =>
     Resource.acquire(
       Note(`open ${name}`).map(() => name),
@@ -456,13 +453,17 @@ test("Resource under Sim.run: a resource opened through a world effect is releas
     yield* res("a");
     yield* res("b");
     return "done";
-  }).pipe(Resource.run);
-  const r = Sim.run(program, { seed: 1, world: notes });
+  }).pipe(
+    Resource.run,
+    Note.handle((s) => void seen.push(s)),
+  );
+  const r = Sim.run(program, { seed: 1 });
   assert.deepEqual(r.exit, { ok: true, value: "done" });
-  assert.deepEqual(r.world.seen, ["open a", "open b", "close b", "close a"]);
+  assert.deepEqual(seen, ["open a", "open b", "close b", "close a"]);
 });
 
 test("Resource under Sim.run: interrupting during open registers nothing", () => {
+  const seen: string[] = [];
   const program = Kyoot.gen(function* () {
     const child = yield* Async.fork(
       Kyoot.gen(function* () {
@@ -479,7 +480,7 @@ test("Resource under Sim.run: interrupting during open registers nothing", () =>
     yield* Clock.sleep(1_000);
     yield* Async.interrupt(child);
     return yield* Async.wait(child);
-  });
-  const r = Sim.run(program, { seed: 2, world: notes });
-  assert.deepEqual(r.world.seen, ["open a", "close a"]);
+  }).pipe(Note.handle((s) => void seen.push(s)));
+  Sim.run(program, { seed: 2 });
+  assert.deepEqual(seen, ["open a", "close a"]);
 });

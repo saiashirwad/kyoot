@@ -255,9 +255,7 @@ test("all: branches run concurrently", async () => {
       yield* Clock.sleep(ms);
       events.push(`end ${tag}`);
     });
-  const p = runPromise(
-    Async.all([branch("a", 20), branch("b", 10)], { provide: (k) => k.pipe(clock.handler) }),
-  );
+  const p = runPromise(Async.all([branch("a", 20), branch("b", 10)]).pipe(clock.handler));
   await clock.advance(10);
   assert.deepEqual(events, ["start a", "start b", "end b"]);
   await clock.advance(10);

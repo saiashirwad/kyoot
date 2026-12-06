@@ -168,21 +168,19 @@ if (!step.done && step.key === "ui/ask") {
 
 ## Concurrency
 
-`Async.fork`, `join`, `all`, `race`, `timeout` and `sleep` are effects. `runPromise` answers them with real fibers and timers.
+`Async.fork`, `join`, `all`, `race`, `timeout`, and `Clock.sleep` are effects. `runPromise` answers them with real fibers and timers, and handlers cross forks automatically.
 
 ```ts
 const both = Async.all([buyTicket("alice"), buyTicket("bob")]);
-await runPromise(both.pipe(Async.provide(liveDb)));
+await runPromise(both.pipe(liveDb));
 ```
-
-Handlers don't cross a fork. `Async.provide(handler)` installs one in every fiber.
 
 ## Simulation
 
-`kyoot/sim` runs the same program on a seeded scheduler with virtual time. Your own effects are answered by a fake `world`, and `check` is an invariant over the result.
+`kyoot/sim` runs the same program — with ordinary Kyoot handlers — on a seeded scheduler with virtual time, and `check` is an invariant over the result.
 
 ```ts
-const found = Sim.explore(both, { seeds: 1000, world, check: noOversell });
+const found = Sim.explore(withStore(both), { seeds: 1000, check: noOversell });
 ```
 
 `explore` runs schedules until one breaks the invariant, then shrinks it. For [`examples/sim/tickets.ts`](packages/kyoot/examples/sim/tickets.ts), where two fans buy the last ticket:
@@ -207,7 +205,6 @@ main   join bob
 
 - The clock moves only when every fiber is waiting, so hours of timeouts and backoff run in milliseconds.
 - During a run, `Date.now`, `performance.now`, `Math.random`, timers, `fetch` and `crypto` randomness throw. Pass `{ guard: false }` to allow them. Module-level code is not covered.
-- A world responder can return `Sim.fail(error)` to fail with the program's typed error.
 
 ## Packages
 

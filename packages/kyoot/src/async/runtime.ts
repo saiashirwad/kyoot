@@ -1,4 +1,4 @@
-import { Machine, type Outcome } from "../machine.ts";
+import { Machine, wrapHandlers, type Outcome } from "../machine.ts";
 import type { AnyKyoot, Kyoot } from "../model.ts";
 import type { Only, Row } from "../types.ts";
 import type { ConcurrencyKey, Exit, Fiber, ForkRequest } from "./effects.ts";
@@ -165,7 +165,11 @@ class LiveFiber implements Fiber<unknown, unknown> {
         return this.awaitPromise(payload as AsyncOp);
       case "fiber/fork": {
         const req = payload as ForkRequest;
-        const child = new LiveFiber(req.program, this, req.name);
+        const child = new LiveFiber(
+          wrapHandlers(req.program, this.machine.snapshotHandlers()),
+          this,
+          req.name,
+        );
         (this.children ??= new Set()).add(child);
         // The child runs first, until it waits; then this fiber continues with its handle.
         queue.push(child);
@@ -208,12 +212,8 @@ class LiveFiber implements Fiber<unknown, unknown> {
         this.mode = CANCEL;
         return true;
     }
-    const hint =
-      this.parent === undefined
-        ? ""
-        : " (in a forked fiber: handlers don't cross a fork; use Async.provide or fork's provide)";
     this.mode = RAISE;
-    this.input = new Error(`unhandled effect '${String(key)}'${hint}`);
+    this.input = new Error(`unhandled effect '${String(key)}'`);
     return true;
   }
 

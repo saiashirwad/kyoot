@@ -1,7 +1,7 @@
 import { isKyoot, KyootImpl, makeHandler, makeOp, node, raise, succeed, unit } from "./core.ts";
 import type { AnyKyoot, OnOp, RuntimeResume } from "./model.ts";
 
-export type Outcome = "done" | "suspended" | "yielded";
+export type Outcome = "done" | "suspended" | "yielded" | "preempt";
 
 const STALE = "resume used outside the operation it answers";
 
@@ -147,6 +147,8 @@ export class Machine {
   private mask: Mask | undefined;
   private current!: AnyKyoot;
   private remaining = Infinity;
+  preempt = false;
+  private allowNextOp = false;
 
   value: unknown;
   key: PropertyKey = "";
@@ -179,6 +181,42 @@ export class Machine {
   cancel(budget = Infinity): Outcome {
     this.current = this.cancelTo(0, unit);
     return this.run(budget);
+  }
+
+  // Active non-"fail" handlers on this machine's stack (outermost first), respecting masks.
+  snapshotHandlers(): ReadonlyArray<readonly [PropertyKey, OnOp]> {
+    const stack = this.stack;
+    const masks: Mask[] = [];
+    for (let m = this.mask; m !== undefined; m = m.prev) {
+      if (stack[m.index] === m) masks.push(m);
+    }
+    const result: Array<readonly [PropertyKey, OnOp]> = [];
+    for (let i = 0; i < stack.length; i++) {
+      const entry = stack[i];
+      if (!(entry instanceof HandlerFrame) || entry.key === "fail") continue;
+      let hidden = false;
+      for (let j = 0; j < masks.length; j++) {
+        const m = masks[j]!;
+        if (i >= m.handler.index && i < m.index) {
+          hidden = true;
+          break;
+        }
+      }
+      if (!hidden) result.push([entry.key, entry.onOp]);
+    }
+    return result;
+  }
+
+  private hasHandler(key: PropertyKey): boolean {
+    const stack = this.stack;
+    let m = this.mask;
+    while (m !== undefined && stack[m.index] !== m) m = m.prev;
+    for (let h = this.top(key); h !== undefined; h = h.prev) {
+      while (m !== undefined && m.handler.index > h.index) m = m.prev;
+      if (m !== undefined && h.index < m.index) continue;
+      return true;
+    }
+    return false;
   }
 
   push(entry: Entry): void {
@@ -234,6 +272,19 @@ export class Machine {
             this.current = new GenFrame(n.a()).value(undefined, this);
             break;
           case "op": {
+            if (
+              this.preempt &&
+              !this.allowNextOp &&
+              n.a !== "fail" &&
+              n.c === 0 &&
+              this.hasHandler(n.a)
+            ) {
+              this.key = n.a;
+              this.payload = n.b;
+              this.allowNextOp = true;
+              return "preempt";
+            }
+            this.allowNextOp = false;
             const next = this.perform(n.a, n.b, n.c);
             if (next === undefined) {
               this.key = n.a;
@@ -369,3 +420,15 @@ export class Machine {
     return n._tag === "resumeWith" ? (n.b as AnyKyoot) : this.deliver(n.b);
   }
 }
+
+export const wrapHandlers = (
+  program: AnyKyoot,
+  inherited: ReadonlyArray<readonly [PropertyKey, OnOp]>,
+): AnyKyoot => {
+  let k = program;
+  for (let i = inherited.length - 1; i >= 0; i--) {
+    const [key, onOp] = inherited[i]!;
+    k = makeHandler(key, k, onOp);
+  }
+  return k;
+};

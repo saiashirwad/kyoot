@@ -20,10 +20,10 @@ const program = Kyoot.gen(function* () {
 });
 
 test("drivers: the same program runs under Sim.run and runPromise", async () => {
-  const world = () => ({
-    "users/lookup": (name: string) => (name === "slow" ? Sim.delay(60_000, 1) : 2),
-  });
-  const simulated = Sim.run(program, { seed: 0, world });
+  const simLookup = Lookup.handle((name) =>
+    name === "slow" ? Clock.sleep(60_000).map(() => 1) : 2,
+  );
+  const simulated = Sim.run(program.pipe(simLookup), { seed: 0 });
   assert.deepEqual(simulated.exit, { ok: true, value: [2, "Timeout"] });
   assert.equal(simulated.now, 6);
 
@@ -40,41 +40,34 @@ test("drivers: the same program runs under Sim.run and runPromise", async () => 
         ),
       ),
     );
-  assert.deepEqual(await runPromise(program.pipe(Async.provide(lookup))), [2, "Timeout"]);
+  assert.deepEqual(await runPromise(program.pipe(lookup)), [2, "Timeout"]);
 });
 
-test("Async.provide reaches every fiber the program forks; a plain handler does not", async () => {
+test("handlers cross forks automatically, including nested forks", async () => {
   const Name = effect<void, string>()("name");
-  const child = Name().map((n) => `child sees ${n}`);
+  const child = Name(undefined).map((n) => `child sees ${n}`);
   const tree = Kyoot.gen(function* () {
     const f = yield* Async.fork(Async.fork(child).flatMap(Async.join));
-    return [yield* Name(), yield* Async.join(f)];
+    return [yield* Name(undefined), yield* Async.join(f)];
   });
   const named = <A, S extends Row>(k: Kyoot<A, S>) => k.pipe(Name.handle(() => "kyoot"));
-  assert.deepEqual(await runPromise(tree.pipe(Async.provide(named))), [
-    "kyoot",
-    "child sees kyoot",
-  ]);
-  await assert.rejects(
-    runPromise(tree.pipe(named) as never),
-    /unhandled effect 'name'.*handlers don't cross a fork/,
-  );
+  assert.deepEqual(await runPromise(tree.pipe(named)), ["kyoot", "child sees kyoot"]);
 });
 
-test("sim: the world answers any declared key, not just io/", () => {
+test("sim: ordinary handlers answer any declared key across forks", () => {
   const Get = effect<string, number>()("db/get");
   const Model = effect<string, string>()("ai/model");
   const both = Kyoot.gen(function* () {
     const reply = yield* Async.fork(Model("hi"));
     return [yield* Get("a"), (yield* Async.join(reply)).length];
   });
-  const r = Sim.run(both, {
-    seed: 1,
-    world: () => ({
-      "db/get": (k: string) => k.length,
-      "ai/model": () => Sim.delay(1_200, "hello"),
-    }),
-  });
+  const r = Sim.run(
+    both.pipe(
+      Get.handle((k) => k.length),
+      Model.handle(() => Clock.sleep(1_200).map(() => "hello")),
+    ),
+    { seed: 1 },
+  );
   assert.deepEqual(r.exit, { ok: true, value: [1, 5] });
   assert.equal(r.now, 1_200);
 });
@@ -84,7 +77,7 @@ test("sim: promise interop is raised in the fiber, with a hint", () => {
   assert.ok(!r.exit.ok && r.exit.cause._tag === "Defect");
   assert.match(
     String((r.exit.cause as { defect: Error }).defect.message),
-    /answer it from the world/,
+    /handle the effect without promises/,
   );
 });
 

@@ -6,12 +6,12 @@ import type { Schema } from "./schema.ts";
 import type { Tool } from "./tool.ts";
 
 export interface Options<T extends Tool = never> extends Loop<T> {
-  readonly prompt?: string;
+  readonly system?: string;
   readonly messages?: readonly Message[];
 }
 
 const seed = (options?: Options<any>): readonly Message[] => [
-  ...(options?.prompt ? [{ role: "system" as const, content: options.prompt }] : []),
+  ...(options?.system ? [{ role: "system" as const, content: options.system }] : []),
   ...(options?.messages ?? []),
 ];
 
@@ -34,8 +34,8 @@ export const thread = <const Id extends string, T extends Tool = never>(
   options: Options<T> = {},
 ) => {
   const history = Var.tag<readonly Message[]>()(`ai/thread/${id}` as const);
-  const system: readonly Message[] = options.prompt
-    ? [{ role: "system", content: options.prompt }]
+  const system: readonly Message[] = options.system
+    ? [{ role: "system", content: options.system }]
     : [];
 
   const turn = <A>(input: string, schema?: Schema<A>) =>

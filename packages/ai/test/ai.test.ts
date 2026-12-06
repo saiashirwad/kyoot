@@ -9,7 +9,6 @@ import {
   AI,
   Approve,
   Events,
-  Mode,
   Model,
   needsApproval,
   TooManyRounds,
@@ -94,7 +93,7 @@ test("ask: gives up with TooManyRounds", () => {
 });
 
 test("threads keep scoped history; agents compose as tools and are replayable", () => {
-  const critic = AI.thread("critic", { prompt: "You critique." });
+  const critic = AI.thread("critic", { system: "You critique." });
   const consult = Tool("critic", "ask the critic", z.object({ draft: z.string() }), ({ draft }) =>
     critic.ask(draft).pipe(scripted([say("too long")])),
   );
@@ -104,7 +103,7 @@ test("threads keep scoped history; agents compose as tools and are replayable", 
     yield* writer.ask("write a haiku");
     return yield* writer.ask("shorter");
   }).pipe(
-    Mode.usage,
+    Model.usage,
     writer.run(),
     critic.run(),
     scripted(
@@ -128,13 +127,11 @@ test("threads keep scoped history; agents compose as tools and are replayable", 
   assert.equal(writerMessages2.length, 6);
 });
 
-test("modes: system prompts and config layer around the model", () => {
+test("model config: options and Model.with layer system, temperature, and model", () => {
   const seen: Request[] = [];
   Kyoot.runSync(
-    AI.ask("hi").pipe(
-      Mode.system("inner"),
-      Mode.system("outer"),
-      Mode.config({ temperature: 0 }),
+    AI.ask("hi", { system: "inner", temperature: 0.9, model: "fast" }).pipe(
+      Model.with({ system: "outer", temperature: 0 }),
       scripted([say("hey")], seen),
       Events.discard,
       Fail.orThrow,
@@ -145,6 +142,7 @@ test("modes: system prompts and config layer around the model", () => {
     ["outer", "inner", "hi"],
   );
   assert.equal(seen[0]!.temperature, 0);
+  assert.equal(seen[0]!.model, "fast");
 });
 
 test("events: text from the provider, calls and results from the loop", () => {

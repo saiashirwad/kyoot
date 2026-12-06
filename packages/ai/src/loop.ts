@@ -13,6 +13,9 @@ export class TooManyRounds {
 export interface Options<T extends Tool = never> {
   readonly tools?: readonly T[];
   readonly rounds?: number;
+  readonly model?: string;
+  readonly temperature?: number;
+  readonly maxTokens?: number;
 }
 
 export type Requires<T extends Tool> = MergeAll<
@@ -42,7 +45,7 @@ const run = (tool: Tool, args: unknown) =>
 
 export const loop = <A, T extends Tool = never>(
   messages: readonly Message[],
-  { tools = [], rounds = 8 }: Options<T>,
+  { tools = [], rounds = 8, model, temperature, maxTokens }: Options<T>,
   schema?: Schema.Schema<A>,
 ): K<readonly [A, Message[]], Requires<T>> =>
   Kyoot.gen(function* () {
@@ -59,6 +62,9 @@ export const loop = <A, T extends Tool = never>(
     for (let round = 0; round < rounds; round++) {
       const { text, toolCalls } = yield* Model({
         messages: [...messages, ...added],
+        ...(model !== undefined && { model }),
+        ...(temperature !== undefined && { temperature }),
+        ...(maxTokens !== undefined && { maxTokens }),
         tools: schemas.length > 0 ? schemas : undefined,
         toolChoice: schema ? "required" : "auto",
       });

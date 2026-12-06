@@ -3,7 +3,7 @@ import * as Fail from "kyoot/fail";
 import * as Log from "kyoot/log";
 import * as Random from "kyoot/random";
 import * as Var from "kyoot/var";
-import { AI, Deepseek, Events, Mode } from "@kyoot/ai";
+import { AI, Deepseek, Events } from "@kyoot/ai";
 import { z } from "zod";
 import { Async, runPromise } from "kyoot/async";
 
@@ -16,7 +16,8 @@ const motions = [
 
 const debater = <const Id extends string>(name: Id, stance: string) =>
   AI.thread(name, {
-    prompt: `You are ${name}, debating ${stance} the motion. Two punchy sentences per turn. Rebut your opponent and never concede.`,
+    system: `You are ${name}, debating ${stance} the motion. Two punchy sentences per turn. Rebut your opponent and never concede.`,
+    model: "deepseek-chat",
   });
 
 const Verdict = z.object({
@@ -26,8 +27,9 @@ const Verdict = z.object({
 
 const judge = (transcript: string) =>
   AI.gen(Verdict, `Who won this exchange?\n\n${transcript}`, {
-    prompt: "You are a strict debate judge.",
-  }).pipe(Mode.config({ temperature: 1.3 }), Deepseek(), Events.discard, Fail.orThrow);
+    system: "You are a strict debate judge.",
+    temperature: 1.3,
+  }).pipe(Events.discard, Fail.orThrow);
 
 const Score = Var.tag<Record<"Ada" | "Linus", number>>()("score");
 
@@ -35,8 +37,8 @@ const Ada = debater("Ada", "for");
 const Linus = debater("Linus", "against");
 
 const speakers = [
-  ["Ada", (cue: string) => Ada.ask(cue).pipe(Deepseek({ model: "deepseek-chat" }))],
-  ["Linus", (cue: string) => Linus.ask(cue).pipe(Deepseek({ model: "deepseek-chat" }))],
+  ["Ada", (cue: string) => Ada.ask(cue)],
+  ["Linus", (cue: string) => Linus.ask(cue)],
 ] as const;
 
 const debate = Kyoot.gen(function* () {
@@ -61,15 +63,9 @@ const debate = Kyoot.gen(function* () {
 });
 
 const [[[, score]]] = await runPromise(
-  debate.pipe(
-    Score.run({ Ada: 0, Linus: 0 }),
-    Ada.run(),
-    Linus.run(),
-    Events.print,
-    Log.print,
-    Random.live,
-    Fail.orThrow,
-  ),
+  debate
+    .pipe(Score.run({ Ada: 0, Linus: 0 }), Ada.run(), Linus.run(), Deepseek(), Events.print)
+    .pipe(Log.print, Random.live, Fail.orThrow),
 );
 
 console.log("\nFinal score:", score);

@@ -2,7 +2,9 @@
 
 Typed algebraic effects for TypeScript.
 
-A program's type lists the effects it still needs. Handlers are plain functions that answer an effect and remove it from the type. Once nothing is left, the program runs synchronously, on promises, one step at a time from a host, or on a seeded scheduler that searches for races.
+- **One open effect model.** Errors, dependencies, state, streams, resources, time, and concurrency are all uniform effects in a single extensible row — no fixed error or context channels.
+- **Discharged by type.** Performing an effect adds it to the program's type; handling it removes it. A program only runs once every effect is interpreted.
+- **Swappable interpreters.** Because execution itself is just interpretation, the same program runs synchronously (`Kyoot.runSync`), on promises and fibers (`runPromise`), suspended one effect at a time or replayed from a log (`Kyoot.step` / `Journal.step`), or on a deterministic scheduler that searches for races (`Sim.explore`).
 
 ## Quick start
 

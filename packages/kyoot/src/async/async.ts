@@ -15,14 +15,5 @@ export {
   wait,
   yieldNow,
 } from "./effects.ts";
-export {
-  forEachPromise,
-  fromPromise,
-  intercept,
-  mapPromise,
-  never,
-  next,
-  reducePromise,
-  tryPromise,
-} from "./promise.ts";
+export { fromPromise, intercept, never, next, tryPromise } from "./promise.ts";
 export { fromAsyncIterable, toAsyncIterable } from "./stream.ts";

@@ -14,7 +14,8 @@
     "./resource": "./src/effects/resource.ts",
     "./var": "./src/effects/var.ts",
     "./async": "./src/async/index.ts",
-    "./sim": "./src/sim/index.ts"
+    "./sim": "./src/sim/index.ts",
+    "./journal": "./src/journal.ts"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",

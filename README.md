@@ -127,7 +127,29 @@ A test drives the same loop with scripted answers. [`host.ts`](packages/ai/examp
 
 - `cancel()` unwinds the program, running `finally` blocks and releasing resources. A step also cleans up when declared with `using`.
 - Each step can be resumed once.
-- A paused step lives in memory. It doesn't survive a process restart.
+- A paused step lives in memory. To survive a restart, use a journal (below).
+
+### Surviving a restart
+
+`Journal.step` from `kyoot/journal` works like `Kyoot.step`, and appends each answer to a journal you can save. Passing a saved journal re-runs the program, answers it from the journal without doing any IO, and returns the step paused where it left off.
+
+```ts
+import * as Journal from "kyoot/journal";
+
+const journal = await db.load(orderId); // [] for a new order
+const step = Journal.step(order, journal);
+if (!step.done && step.key === "ui/ask") {
+  step.resume(await prompt(step.payload));
+  await db.save(orderId, journal);
+} // the next request loads the journal and carries on
+```
+
+- The program must ask the same things in the same order on every run. `Date.now()`, `Math.random()` and timers throw while it runs.
+- Handlers inside the program run again on replay, so leave anything with real side effects for the host to answer.
+- If the code changed and the program asks for something else, `Journal.step` throws `Diverged`.
+- Dropping a journaled step doesn't run its cleanup; `cancel()` does.
+
+[`journal.ts`](packages/kyoot/examples/journal.ts) runs the order flow across requests, keeping only the journal between them.
 
 ## Built-in effects
 

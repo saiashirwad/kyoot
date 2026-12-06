@@ -39,21 +39,21 @@ const targets = (): Target[] => {
   return list;
 };
 
-const trip = (t: Target) => () => {
+const trip = (t: Target, where: string) => () => {
   throw new Error(
-    `${t.name} inside Sim.run breaks determinism; use ${t.use} (or pass { guard: false })`,
+    `${t.name} inside ${where} breaks determinism; use ${t.use} (or pass { guard: false })`,
   );
 };
 
 /** Runs f with the nondeterministic globals replaced by ones that throw; always restores them. */
-export const guarded = <A>(f: () => A): A => {
+export const guarded = <A>(f: () => A, where = "Sim.run"): A => {
   const saved: Array<readonly [Target, PropertyDescriptor | undefined]> = [];
   try {
     for (const t of targets()) {
       const own = Object.getOwnPropertyDescriptor(t.owner, t.key);
       try {
         Object.defineProperty(t.owner, t.key, {
-          value: trip(t),
+          value: trip(t, where),
           writable: true,
           configurable: true,
           enumerable: own?.enumerable ?? false,

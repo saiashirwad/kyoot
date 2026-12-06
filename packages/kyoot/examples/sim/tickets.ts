@@ -1,5 +1,6 @@
 import { effect, Kyoot, service, type Row } from "../../src/index.ts";
-import { Async, runPromise } from "../../src/async/index.ts";
+import * as Async from "../../src/async/index.ts";
+import * as Fiber from "../../src/async/fiber.ts";
 import * as Sim from "../../src/sim/index.ts";
 
 const Db = service("db", {
@@ -35,15 +36,14 @@ export const oneAfterTheOther = Kyoot.gen(function* () {
 });
 
 const names = { names: ["alice", "bob"] };
-export const atTheSameTime = Async.all([buyTicket("alice"), buyTicket("bob")], names);
-export const atTheSameTimeSafely = Async.all(
+export const atTheSameTime = Fiber.all([buyTicket("alice"), buyTicket("bob")], names);
+export const atTheSameTimeSafely = Fiber.all(
   [buyTicketSafely("alice"), buyTicketSafely("bob")],
   names,
 );
 
-export const withStore =
-  <A, S extends Row>(program: Kyoot<A, S>) =>
-  () => {
+export const withStore = <A, S extends Row>(program: Kyoot<A, S>) =>
+  Kyoot.defer(() => {
     const db = new Map([["tickets", 1]]);
     const charged: string[] = [];
     return program
@@ -56,7 +56,7 @@ export const withStore =
         Charge.handle(({ fan }) => void charged.push(fan)),
       )
       .map((value) => ({ value, charged }));
-  };
+  });
 
 export const live = () => {
   const db = new Map([["tickets", 1]]);
@@ -79,8 +79,8 @@ export const live = () => {
 export const runLive = async (options: { readonly safely?: boolean } = {}) => {
   const { charged, handlers } = live();
   const value = options.safely
-    ? await runPromise(atTheSameTimeSafely.pipe(handlers))
-    : await runPromise(atTheSameTime.pipe(handlers));
+    ? await Async.runPromise(atTheSameTimeSafely.pipe(handlers))
+    : await Async.runPromise(atTheSameTime.pipe(handlers));
   return { value, charged };
 };
 

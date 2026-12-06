@@ -25,7 +25,7 @@ export const tag =
   <E>() =>
   <const Id extends string>(id: Id): Tag<Id, E> => {
     const env = effect<void, E>()(`env/${id}` as const);
-    const get = env(undefined);
+    const get = env();
     return Object.assign(get, {
       key: env.key,
       intercept: env.intercept,

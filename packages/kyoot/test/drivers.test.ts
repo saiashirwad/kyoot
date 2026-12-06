@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { effect, ensuring, Kyoot, type Row } from "../src/index.ts";
+import { effect, Kyoot, type Row } from "../src/index.ts";
 import * as Fail from "../src/effects/fail.ts";
 import * as Random from "../src/effects/random.ts";
-import { Async, Clock, runPromise } from "../src/async/index.ts";
+import * as Async from "../src/async/index.ts";
+import * as Clock from "../src/async/clock.ts";
+import * as Fiber from "../src/async/fiber.ts";
 import * as Sim from "../src/sim/index.ts";
 import * as Tickets from "../examples/sim/tickets.ts";
 import * as Payments from "../examples/sim/payments.ts";
@@ -11,10 +13,10 @@ import * as Rare from "../examples/sim/rare.ts";
 
 const Lookup = effect<string, number>()("users/lookup");
 const program = Kyoot.gen(function* () {
-  const slow = yield* Async.fork(Lookup("slow"), { name: "slow" });
-  const fast = yield* Async.timeout(1_000, Lookup("fast")).pipe(Fail.run);
+  const slow = yield* Fiber.fork(Lookup("slow"), { name: "slow" });
+  const fast = yield* Fiber.timeout(1_000, Lookup("fast")).pipe(Fail.run);
   yield* Clock.sleep(5);
-  const late = yield* Async.timeout(1, Async.join(slow)).pipe(Fail.run);
+  const late = yield* Fiber.timeout(1, Fiber.join(slow)).pipe(Fail.run);
   return [fast.ok && fast.value, !late.ok && late.cause._tag === "Fail" && late.cause.error._tag];
 });
 
@@ -39,26 +41,26 @@ test("drivers: the same program runs under Sim.run and runPromise", async () => 
         ),
       ),
     );
-  assert.deepEqual(await runPromise(program.pipe(lookup)), [2, "Timeout"]);
+  assert.deepEqual(await Async.runPromise(program.pipe(lookup)), [2, "Timeout"]);
 });
 
 test("handlers cross forks automatically, including nested forks", async () => {
   const Name = effect<void, string>()("name");
-  const child = Name(undefined).map((n) => `child sees ${n}`);
+  const child = Name().map((n) => `child sees ${n}`);
   const tree = Kyoot.gen(function* () {
-    const f = yield* Async.fork(Async.fork(child).flatMap(Async.join));
-    return [yield* Name(undefined), yield* Async.join(f)];
+    const f = yield* Fiber.fork(Fiber.fork(child).flatMap(Fiber.join));
+    return [yield* Name(), yield* Fiber.join(f)];
   });
   const named = <A, S extends Row>(k: Kyoot<A, S>) => k.pipe(Name.handle(() => "kyoot"));
-  assert.deepEqual(await runPromise(tree.pipe(named)), ["kyoot", "child sees kyoot"]);
+  assert.deepEqual(await Async.runPromise(tree.pipe(named)), ["kyoot", "child sees kyoot"]);
 });
 
 test("sim: ordinary handlers answer any declared key across forks", () => {
   const Get = effect<string, number>()("db/get");
   const Model = effect<string, string>()("ai/model");
   const both = Kyoot.gen(function* () {
-    const reply = yield* Async.fork(Model("hi"));
-    return [yield* Get("a"), (yield* Async.join(reply)).length];
+    const reply = yield* Fiber.fork(Model("hi"));
+    return [yield* Get("a"), (yield* Fiber.join(reply)).length];
   });
   const r = Sim.run(
     both.pipe(
@@ -82,9 +84,9 @@ test("sim: promise interop is raised in the fiber, with a hint", () => {
 
 test("live: clock/now, random and yield are answered by the driver", async () => {
   const t0 = Date.now();
-  const [now, x] = await runPromise(
+  const [now, x] = await Async.runPromise(
     Kyoot.gen(function* () {
-      yield* Async.yieldNow;
+      yield* Fiber.yieldNow;
       return [yield* Clock.now, yield* Random.next];
     }),
   );
@@ -98,27 +100,24 @@ test("live: yieldNow lets another fiber run", async () => {
     Kyoot.gen(function* () {
       for (let i = 0; i < 3; i++) {
         seen.push(`${name}${i}`);
-        yield* Async.yieldNow;
+        yield* Fiber.yieldNow;
       }
     });
-  await runPromise(Async.all([step("a"), step("b")]));
+  await Async.runPromise(Fiber.all([step("a"), step("b")]));
   assert.deepEqual(seen, ["a0", "b0", "a1", "b1", "a2", "b2"]);
 });
 
 test("live: interrupt waits for the target's finalizers, which may sleep", async () => {
   const events: string[] = [];
-  const r = await runPromise(
+  const r = await Async.runPromise(
     Kyoot.gen(function* () {
-      const f = yield* Async.fork(
-        ensuring(
-          Clock.sleep(60_000),
-          Clock.sleep(5).map(() => events.push("cleaned")),
-        ),
+      const f = yield* Fiber.fork(
+        Clock.sleep(60_000).pipe(Kyoot.ensuring(Clock.sleep(5).map(() => events.push("cleaned")))),
       );
       yield* Clock.sleep(1);
-      yield* Async.interrupt(f);
+      yield* Fiber.interrupt(f);
       events.push("interrupted");
-      return yield* Async.wait(f);
+      return yield* Fiber.wait(f);
     }),
   );
   assert.ok(!r.ok && r.cause._tag === "Interrupted");
@@ -127,7 +126,7 @@ test("live: interrupt waits for the target's finalizers, which may sleep", async
 
 test("live: Clock.virtual still makes sleeps instant inside a subtree", async () => {
   assert.deepEqual(
-    await runPromise(
+    await Async.runPromise(
       Clock.sleep(60_000)
         .pipe(Clock.virtual)
         .map(([, t]) => t),

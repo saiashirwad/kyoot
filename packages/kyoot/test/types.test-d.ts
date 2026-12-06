@@ -1,4 +1,4 @@
-import { effect, ensuring, Kyoot, service } from "../src/index.ts";
+import { effect, Kyoot, service } from "../src/index.ts";
 import * as Emit from "../src/effects/emit.ts";
 import * as Env from "../src/effects/env.ts";
 import * as Fail from "../src/effects/fail.ts";
@@ -6,6 +6,11 @@ import * as Resource from "../src/effects/resource.ts";
 import * as Var from "../src/effects/var.ts";
 import type { Kyoot as KyootT, Op, Payload, Resume, RowsOf } from "../src/index.ts";
 import { op } from "../src/core.ts";
+import * as Async from "../src/async/index.ts";
+import * as Clock from "../src/async/clock.ts";
+import * as Fiber from "../src/async/fiber.ts";
+import type { AsyncOp } from "../src/async/index.ts";
+import type { Exit } from "../src/async/fiber.ts";
 
 type Expect<T extends true> = T;
 type Equal<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
@@ -38,7 +43,7 @@ type _mixedValue = Expect<Equal<typeof mixed extends KyootT<infer A, any> ? A : 
 // @ts-expect-error runSync rejects clock rows
 Kyoot.runSync(Clock.sleep(1));
 
-const sleptLive: Promise<void> = runPromise(Clock.sleep(1));
+const sleptLive: Promise<void> = Async.runPromise(Clock.sleep(1));
 
 // @ts-expect-error runSync names every unhandled key: Unhandled<"fail" | "async" | "clock/sleep" | "sync">
 Kyoot.runSync(mixed);
@@ -47,23 +52,19 @@ const syncProg = Kyoot.sync(() => 1);
 type _syncRow = Expect<Equal<keyof RowsOf<typeof syncProg>, never>>;
 const s1: number = Kyoot.runSync(syncProg);
 
-const p1: Promise<number> = runPromise(Async.fromPromise(() => Promise.resolve(1)));
+const p1: Promise<number> = Async.runPromise(Async.fromPromise(() => Promise.resolve(1)));
 
 // @ts-expect-error runPromise rejects rows the driver cannot satisfy
-runPromise(Fail.fail(new FetchFailed()));
+Async.runPromise(Fail.fail(new FetchFailed()));
 
 const fp = Async.fromPromise((signal) => fetch("https://example.com", { signal }));
 type _fpKeys = Expect<Equal<keyof RowsOf<typeof fp>, "async">>;
 type _fpValue = Expect<Equal<typeof fp extends KyootT<infer A, any> ? A : never, Response>>;
 
-const timed = Async.timeout(100, Clock.sleep(1));
+const timed = Fiber.timeout(100, Clock.sleep(1));
 type Spawning = "fiber/fork" | "fiber/join" | "fiber/interrupt";
 type _timedKeys = Expect<Equal<keyof RowsOf<typeof timed>, Spawning | "clock/sleep" | "fail">>;
-type _timedFail = Expect<Equal<Payload<RowsOf<typeof timed>, "fail">, Async.Timeout>>;
-
-const testClock = Clock.manual();
-const timedTest = Async.timeout(100, Clock.sleep(1)).pipe(testClock.handler);
-type _timedTestKeys = Expect<Equal<keyof RowsOf<typeof timedTest>, Spawning | "async" | "fail">>;
+type _timedFail = Expect<Equal<Payload<RowsOf<typeof timed>, "fail">, Fiber.Timeout>>;
 
 const greeted = Kyoot.gen(function* () {
   const g = yield* Greeter;
@@ -119,7 +120,7 @@ const c1: readonly [void, number] = Kyoot.runSync(clockProg);
 const retried = Kyoot.gen(function* () {
   yield* Fail.fail(new FetchFailed());
   return 1;
-}).pipe(Async.retry({ times: 3, delay: 10 }));
+}).pipe(Fail.retry({ times: 3, delay: 10 }));
 type _retryKeys = Expect<Equal<keyof RowsOf<typeof retried>, "fail" | "clock/sleep">>;
 type _retryFail = Expect<Equal<Payload<RowsOf<typeof retried>, "fail">, FetchFailed>>;
 type _retryValue = Expect<Equal<ValueOf<typeof retried>, number>>;
@@ -134,15 +135,13 @@ const neverMapped = Async.fromPromise(() => Promise.resolve()).map(() => {
   throw new Error("boom");
 });
 type _neverMapKeys = Expect<Equal<keyof RowsOf<typeof neverMapped>, "async">>;
-const forked = Async.fork(neverMapped);
+const forked = Fiber.fork(neverMapped);
 type _forkKeys = Expect<Equal<keyof RowsOf<typeof forked>, "fiber/fork" | "async">>;
 
 const flatMapped = Kyoot.succeed(1).flatMap((n) => Fail.fail(String(n)));
 type _flatKeys = Expect<Equal<keyof RowsOf<typeof flatMapped>, "fail">>;
 type _flatFail = Expect<Equal<RowsOf<typeof flatMapped>["fail"], Op<string, never>>>;
 
-import { Async, Clock, runPromise } from "../src/async/index.ts";
-import type { AsyncOp, Exit } from "../src/async/index.ts";
 type ValueOf<K> = K extends KyootT<infer A, any> ? A : never;
 
 type _failRunValue = Expect<
@@ -161,11 +160,9 @@ type _catchAllValue = Expect<Equal<ValueOf<typeof recovered>, number | "fallback
 type _catchAllKeys = Expect<Equal<keyof RowsOf<typeof recovered>, "clock/sleep">>;
 
 const Probe = effect<undefined, number>()("probe");
-const slowSync = Probe(undefined).pipe((k) =>
-  ensuring(
-    k.pipe(Probe.handle(() => Clock.sleep(1).map(() => 1))),
-    Async.fromPromise(() => Promise.resolve()),
-  ),
+const slowSync = Probe(undefined).pipe(
+  Probe.handle(() => Clock.sleep(1).map(() => 1)),
+  Kyoot.ensuring(Async.fromPromise(() => Promise.resolve())),
 );
 type _asyncHandlerValue = Expect<Equal<ValueOf<typeof slowSync>, number>>;
 type _asyncHandlerKeys = Expect<Equal<keyof RowsOf<typeof slowSync>, "async" | "clock/sleep">>;
@@ -214,12 +211,12 @@ const needsGreeter = Kyoot.gen(function* () {
   return 1;
 });
 
-const forkedNeedy = Async.fork(needsGreeter);
+const forkedNeedy = Fiber.fork(needsGreeter);
 type _needyKeys = Expect<
   Equal<keyof RowsOf<typeof forkedNeedy>, "fiber/fork" | "env/greeter" | "clock/sleep">
 >;
 // @ts-expect-error runPromise names what no handler answers: Unhandled<"env/greeter">
-runPromise(forkedNeedy);
+Async.runPromise(forkedNeedy);
 
 const providedNeedy = forkedNeedy.pipe(Greeter.provide({ greet: (n) => n }));
 type _providedNeedyKeys = Expect<
@@ -227,36 +224,36 @@ type _providedNeedyKeys = Expect<
 >;
 
 const ready = needsGreeter.pipe(Greeter.provide({ greet: (n) => n }));
-const forkedReady = Async.fork(ready);
+const forkedReady = Fiber.fork(ready);
 type _forkReadyKeys = Expect<Equal<keyof RowsOf<typeof forkedReady>, "fiber/fork" | "clock/sleep">>;
 declare const needy: ValueOf<typeof forkedReady>;
-const needyJoin = Async.join(needy);
+const needyJoin = Fiber.join(needy);
 type _joinKeys = Expect<
   Equal<keyof RowsOf<typeof needyJoin>, "fiber/join" | "fiber/interrupt" | "fail">
 >;
 type _joinFail = Expect<Equal<Payload<RowsOf<typeof needyJoin>, "fail">, FetchFailed>>;
 type _joinValue = Expect<Equal<ValueOf<typeof needyJoin>, number>>;
 type _awaitValue = Expect<
-  Equal<ValueOf<ReturnType<typeof Async.wait<number, FetchFailed>>>, Exit<FetchFailed, number>>
+  Equal<ValueOf<ReturnType<typeof Fiber.wait<number, FetchFailed>>>, Exit<FetchFailed, number>>
 >;
 
 declare const pure: ValueOf<typeof forked>;
-const pureJoin = Async.join(pure);
+const pureJoin = Fiber.join(pure);
 type _pureJoinKeys = Expect<Equal<keyof RowsOf<typeof pureJoin>, "fiber/join" | "fiber/interrupt">>;
 
 const joined = Kyoot.gen(function* () {
-  const fiber = yield* Async.fork(ready);
-  return yield* Async.join(fiber);
+  const fiber = yield* Fiber.fork(ready);
+  return yield* Fiber.join(fiber);
 }).pipe(Fail.run);
-const j1: Promise<Fail.Result<FetchFailed, number>> = runPromise(joined);
+const j1: Promise<Fail.Result<FetchFailed, number>> = Async.runPromise(joined);
 
-const raced = Async.race(ready, Fail.fail("other" as const));
+const raced = Fiber.race(ready, Fail.fail("other" as const));
 type _raceKeys = Expect<Equal<keyof RowsOf<typeof raced>, Spawning | "clock/sleep" | "fail">>;
 type _raceFail = Expect<Equal<RowsOf<typeof raced>["fail"], Op<FetchFailed | "other", never>>>;
-const allOf = Async.all([ready, ready]);
+const allOf = Fiber.all([ready, ready]);
 type _allKeys = Expect<Equal<keyof RowsOf<typeof allOf>, Spawning | "clock/sleep" | "fail">>;
 type _allValue = Expect<Equal<ValueOf<typeof allOf>, number[]>>;
-const none = Async.all([]);
+const none = Fiber.all([]);
 type _noneKeys = Expect<Equal<keyof RowsOf<typeof none>, Spawning>>;
 
 const Config = Env.tag<{ url: string }>()("config");

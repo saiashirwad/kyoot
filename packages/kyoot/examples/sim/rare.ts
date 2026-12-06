@@ -1,5 +1,6 @@
 import { effect, Kyoot, service, type Row } from "../../src/index.ts";
-import { Async, runPromise } from "../../src/async/index.ts";
+import * as Async from "../../src/async/index.ts";
+import * as Fiber from "../../src/async/fiber.ts";
 import * as Sim from "../../src/sim/index.ts";
 
 const Version = service("config", {
@@ -16,30 +17,30 @@ const Audit = effect<string, void>()("audit");
 
 export const refresh = Kyoot.gen(function* () {
   for (let i = 0; i < 30; i++) yield* Audit("refresh tick");
-  const version = yield* Version.version(undefined);
+  const version = yield* Version.version();
   const data = yield* Version.load(version);
   yield* Cache.put({ version, data });
 });
 
 export const update = Kyoot.gen(function* () {
   for (let i = 0; i < 30; i++) yield* Audit("update tick");
-  yield* Version.bump(undefined);
+  yield* Version.bump();
   for (let i = 0; i < 12; i++) yield* Audit("update notify");
-  yield* Cache.clear(undefined);
+  yield* Cache.clear();
 });
 
 const handler = Kyoot.gen(function* () {
-  for (let i = 0; i < 40; i++) yield* Cache.get(undefined);
+  for (let i = 0; i < 40; i++) yield* Cache.get();
 });
 
 export const program = Kyoot.gen(function* () {
   const fibers = [
-    yield* Async.fork(refresh, { name: "refresh" }),
-    yield* Async.fork(update, { name: "update" }),
-    yield* Async.fork(handler, { name: "req1" }),
-    yield* Async.fork(handler, { name: "req2" }),
+    yield* Fiber.fork(refresh, { name: "refresh" }),
+    yield* Fiber.fork(update, { name: "update" }),
+    yield* Fiber.fork(handler, { name: "req1" }),
+    yield* Fiber.fork(handler, { name: "req2" }),
   ];
-  for (const fiber of fibers) yield* Async.join(fiber);
+  for (const fiber of fibers) yield* Fiber.join(fiber);
 });
 
 type Config = {
@@ -47,7 +48,7 @@ type Config = {
   readonly cached: { readonly version: number; readonly data: string } | undefined;
 };
 
-export const withStore = () => {
+export const withStore = Kyoot.defer(() => {
   let version = 1;
   let cached: { version: number; data: string } | undefined;
   return program
@@ -62,10 +63,10 @@ export const withStore = () => {
         put: (entry) => void (cached = entry),
         clear: () => void (cached = undefined),
       }),
-      Audit.handle(() => {}),
+      Audit.discard,
     )
     .map((): Config => ({ version, cached }));
-};
+});
 
 export const live = () => {
   const state = {
@@ -92,7 +93,7 @@ export const live = () => {
 
 export const runLive = async () => {
   const { state, handlers } = live();
-  await runPromise(program.pipe(handlers));
+  await Async.runPromise(program.pipe(handlers));
   return current(state);
 };
 

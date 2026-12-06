@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { Kyoot } from "../src/index.ts";
+import { effect, Kyoot } from "../src/index.ts";
 import * as Emit from "../src/effects/emit.ts";
-import { Async, Clock, InterruptedError, runFiber } from "../src/async/index.ts";
+import * as Async from "../src/async/index.ts";
+import * as Clock from "../src/async/clock.ts";
 
 test("Emit.fromIterable + map + run", () => {
   const r = Kyoot.runSync(
@@ -58,10 +59,10 @@ test("fromAsyncIterable removes settled abort listeners", async () => {
       return Promise.resolve({ value: undefined, done: true });
     },
   };
-  const fiber = runFiber(Async.fromAsyncIterable(it).pipe(Emit.discard));
+  const fiber = Async.runFiber(Async.fromAsyncIterable(it).pipe(Emit.discard));
   await wait;
   fiber.interrupt();
-  await assert.rejects(fiber.promise, (e) => e instanceof InterruptedError);
+  await assert.rejects(fiber.promise, (e) => e instanceof Async.InterruptedError);
   assert.equal(returns, 1);
 });
 
@@ -171,3 +172,14 @@ for (const defect of [null, 0, false, ""]) {
     );
   });
 }
+
+test("toAsyncIterable: streams a custom void-answering effect directly", async () => {
+  const Event = effect<string, void>()("custom/event");
+  const program = Kyoot.gen(function* () {
+    yield* Event("a");
+    yield* Event("b");
+  });
+  const out: string[] = [];
+  for await (const e of Async.toAsyncIterable(program, Event)) out.push(e);
+  assert.deepEqual(out, ["a", "b"]);
+});

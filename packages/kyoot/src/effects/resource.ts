@@ -53,7 +53,7 @@ const finalize = (finalizers: readonly Finalizer[]) =>
         record(defect);
         continue;
       }
-      if (isKyoot(r)) yield* catchDefect(r, record);
+      if (isKyoot(r)) yield* r.pipe(catchDefect(record));
     }
     if (failed !== undefined) throw failed.defect;
   });
@@ -73,5 +73,5 @@ export const run = <A, S extends Row & { resource?: Op<ResourceOp<any, any>, unk
         }) as never,
       ),
     );
-    return yield* ensuring(scope, finalize(finalizers));
+    return yield* scope.pipe(ensuring(finalize(finalizers)));
   }) as never;

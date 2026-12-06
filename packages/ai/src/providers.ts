@@ -1,9 +1,20 @@
 import { Kyoot } from "kyoot";
 import * as Fail from "kyoot/fail";
+import * as Async from "kyoot/async";
 import { Model, type Message, type Request, type ToolCall } from "./model.ts";
 import { events } from "./sse.ts";
 import * as Events from "./events.ts";
-import { Async, type RetryPolicy } from "kyoot/async";
+
+const nextChunk = <T, R>(it: AsyncIterator<T, R>) =>
+  Async.fromPromise(async (signal) => {
+    const onAbort = () => void it.return?.();
+    signal.addEventListener("abort", onAbort, { once: true });
+    try {
+      return await it.next();
+    } finally {
+      signal.removeEventListener("abort", onAbort);
+    }
+  });
 
 export class ProviderError {
   readonly _tag = "ProviderError";
@@ -19,7 +30,7 @@ export interface Options {
   readonly url: string;
   readonly model: string;
   readonly apiKey: string;
-  readonly retry?: RetryPolicy;
+  readonly retry?: Fail.RetryPolicy;
 }
 
 interface Chunk {
@@ -79,7 +90,7 @@ const complete = ({ url, model, apiKey }: Options, req: Request) =>
     let usage = { input: 0, output: 0 };
     const calls: { id: string; name: string; arguments: string }[] = [];
     while (true) {
-      const r = yield* Async.next(it);
+      const r = yield* nextChunk(it);
       if (r.done) {
         if (!r.value) return yield* Fail.fail(new ProviderError(422, "Incomplete provider stream"));
         break;
@@ -104,7 +115,7 @@ const complete = ({ url, model, apiKey }: Options, req: Request) =>
 export const chatCompletions = (options: Options) =>
   Model.handle((req) =>
     complete(options, req).pipe(
-      Async.retry(
+      Fail.retry(
         options.retry ?? {
           times: 3,
           delay: (n) => 500 * 2 ** n,

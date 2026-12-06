@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { effect, ensuring, Kyoot } from "../src/index.ts";
+import { effect, Kyoot } from "../src/index.ts";
 import * as Journal from "../src/journal.ts";
 import * as Random from "../src/effects/random.ts";
 import * as Var from "../src/effects/var.ts";
@@ -141,10 +141,7 @@ test("journal: a program that finishes before the journal ends throws Diverged",
 
 test("journal: abandoning a step does not run cleanup, and reusing a step throws", () => {
   const events: string[] = [];
-  const program = ensuring(
-    Ask("n"),
-    Kyoot.sync(() => events.push("cleanup")),
-  );
+  const program = Ask("n").pipe(Kyoot.ensuring(() => events.push("cleanup")));
   const a = pending(Journal.step(program));
   a.resume("x");
   assert.deepEqual(events, ["cleanup"]);
@@ -198,4 +195,19 @@ test("journal example: an order survives across requests and charges once", () =
   assert.ok("result" in paid && paid.result.startsWith("paid, receipt"));
   assert.deepEqual(Example.request(id), paid);
   assert.equal(Example.charges.length, before + 1);
+});
+
+test("journal: disposing a pending step cleans up in-memory without mutating the journal", () => {
+  const events: string[] = [];
+  const program = Kyoot.gen(function* () {
+    try {
+      return yield* Ask("n");
+    } finally {
+      events.push("finally");
+    }
+  });
+  const journal: Journal.Entry[] = [];
+  pending(Journal.step(program, journal))[Symbol.dispose]();
+  assert.deepEqual(events, ["finally"]);
+  assert.deepEqual(journal, []);
 });

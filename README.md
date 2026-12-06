@@ -4,7 +4,7 @@ Typed algebraic effects for TypeScript.
 
 - **One open effect model.** Errors, dependencies, state, streams, resources, time, and concurrency are all uniform effects in a single extensible row — no fixed error or context channels.
 - **Discharged by type.** Performing an effect adds it to the program's type; handling it removes it. A program only runs once every effect is interpreted.
-- **Swappable interpreters.** Because execution itself is just interpretation, the same program runs synchronously (`Kyoot.runSync`), on promises and fibers (`runPromise`), suspended one effect at a time or replayed from a log (`Kyoot.step` / `Journal.step`), or on a deterministic scheduler that searches for races (`Sim.explore`).
+- **Swappable interpreters.** Because execution itself is just interpretation, the same program runs synchronously (`Kyoot.runSync`), on promises and fibers (`Async.runPromise`), suspended one effect at a time or replayed from a log (`Kyoot.step` / `Journal.step`), or on a deterministic scheduler that searches for races (`Sim.explore`).
 
 ## Quick start
 
@@ -46,9 +46,10 @@ const Db = service("db", {
 
 Every effect (and service) provides:
 
-- `handle(f)` / `handleWith(make)` — answer directly with a value or a `Kyoot` program (`handleWith` creates fresh state per run).
+- `handle(f)` — answer directly with a value, a `Kyoot` program, or a generator (wrap with `Kyoot.perRun(() => ...)` for fresh state per run).
 - `control(f)` — `(payload, resume)` for handlers that abort or wrap the continuation.
 - `intercept(f)` — `(payload, next)` to observe, rewrite, or deny an effect before passing it on.
+- `collect` / `discard` — available directly on `void`-answering effects.
 
 ## Stepping & durable replay
 
@@ -72,11 +73,11 @@ Use `Journal.step(program, journal)` from `kyoot/journal` to record each answer 
 
 ## Concurrency & simulation
 
-`Async.fork`, `join`, `all`, `race`, `timeout`, and `Clock.sleep` are effects. `runPromise` runs them on real fibers and timers; handlers cross forks automatically.
+`Fiber.fork`, `join`, `all`, `race`, `timeout`, and `Clock.sleep` are simulable effects. `Async.runPromise` runs them on real fibers and timers; handlers cross forks automatically.
 
 ```ts
-const both = Async.all([buyTicket("alice"), buyTicket("bob")]);
-await runPromise(both.pipe(liveDb));
+const both = Fiber.all([buyTicket("alice"), buyTicket("bob")]);
+await Async.runPromise(both.pipe(liveDb));
 ```
 
 `kyoot/sim` runs the exact same program — with ordinary Kyoot handlers — on a seeded scheduler with virtual time, finding and shrinking race conditions ([`examples/sim/tickets.ts`](packages/kyoot/examples/sim/tickets.ts)):
@@ -105,19 +106,21 @@ Replay any schedule exactly with `Sim.run(program, { seed, strategy: Sim.replay(
 
 ## Modules
 
-| Import           | What it provides                                                 |
-| ---------------- | ---------------------------------------------------------------- |
-| `kyoot`          | `Kyoot`, `effect`, `service`, `ensuring`, `catchDefect`          |
-| `kyoot/fail`     | `fail`, `catchAll`, `catchTag`, `mapError`, `run`, `orThrow`     |
-| `kyoot/emit`     | `value`, `fromIterable`, `collect`, `forEach`, `discard`         |
-| `kyoot/env`      | `tag` (yieldable dependency), `provide`                          |
-| `kyoot/var`      | `tag` (scoped state: `get`, `set`, `update`, `run`)              |
-| `kyoot/log`      | `debug`, `info`, `warn`, `error`, `print`, `collect`, `discard`  |
-| `kyoot/random`   | `next`, `int`, `live`, `seeded`                                  |
-| `kyoot/resource` | `acquire(open, close)`, `run`                                    |
-| `kyoot/journal`  | `step`, `Diverged`                                               |
-| `kyoot/async`    | `Async`, `Clock`, `runPromise`, `runFiber`                       |
-| `kyoot/sim`      | `run`, `explore`, `shrink`, `random`, `bounded`, `pct`, `replay` |
+| Import           | What it provides                                                                              |
+| ---------------- | --------------------------------------------------------------------------------------------- |
+| `kyoot`          | `Kyoot` (`gen`, `defer`, `perRun`, `ensuring`, `catchDefect`, `step`, …), `effect`, `service` |
+| `kyoot/fail`     | `fail`, `catchAll`, `catchTag`, `mapError`, `retry`, `run`, `orThrow`                         |
+| `kyoot/emit`     | `value`, `fromIterable`, `collect`, `forEach`, `discard`                                      |
+| `kyoot/env`      | `tag` (yieldable dependency), `provide`                                                       |
+| `kyoot/var`      | `tag` (scoped state: `get`, `set`, `update`, `run`)                                           |
+| `kyoot/log`      | `debug`, `info`, `warn`, `error`, `print`, `collect`, `discard`                               |
+| `kyoot/random`   | `next`, `int`, `live`, `seeded`                                                               |
+| `kyoot/resource` | `acquire(open, close)`, `run`                                                                 |
+| `kyoot/clock`    | `sleep`, `now`, `intercept`, `virtual`                                                        |
+| `kyoot/fiber`    | `fork`, `join`, `wait`, `interrupt`, `yieldNow`, `all`, `race`, `timeout`                     |
+| `kyoot/async`    | `fromPromise`, `tryPromise`, `never`, `toAsyncIterable`, `runPromise`, `runFiber`             |
+| `kyoot/journal`  | `step`, `Diverged`                                                                            |
+| `kyoot/sim`      | `run`, `explore`, `shrink`, `random`, `bounded`, `pct`, `replay`                              |
 
 ## Packages
 

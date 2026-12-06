@@ -2,7 +2,10 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Kyoot } from "../src/index.ts";
 import * as Fail from "../src/effects/fail.ts";
-import { Async, Clock, runPromise } from "../src/async/index.ts";
+import * as Async from "../src/async/index.ts";
+import * as Clock from "../src/async/clock.ts";
+import * as Fiber from "../src/async/fiber.ts";
+import * as Sim from "../src/sim/index.ts";
 
 const boilEgg = (minute: number) =>
   Kyoot.gen(function* () {
@@ -23,21 +26,21 @@ test("Clock.virtual: time is per run, not shared", () => {
 
 test("runPromise answers Clock.sleep with real time", async () => {
   const t0 = Date.now();
-  assert.equal(await runPromise(boilEgg(5)), "egg ready");
+  assert.equal(await Async.runPromise(boilEgg(5)), "egg ready");
   assert.ok(Date.now() - t0 >= 30 && Date.now() - t0 < 1_000);
 });
 
 test("a nearer virtual clock wins over runPromise's real clock", async () => {
-  const r = await runPromise(boilEgg(10_000).pipe(Clock.virtual));
+  const r = await Async.runPromise(boilEgg(10_000).pipe(Clock.virtual));
   assert.deepEqual(r, ["egg ready", 70_000]);
 });
 
 test("interrupt cancels a forked fiber's sleep", async () => {
-  const r = await runPromise(
+  const r = await Async.runPromise(
     Kyoot.gen(function* () {
-      const fiber = yield* Async.fork(Clock.sleep(10_000));
-      yield* Async.interrupt(fiber);
-      return yield* Async.wait(fiber);
+      const fiber = yield* Fiber.fork(Clock.sleep(10_000));
+      yield* Fiber.interrupt(fiber);
+      return yield* Fiber.wait(fiber);
     }),
   );
   assert.equal(r.ok, false);
@@ -45,64 +48,30 @@ test("interrupt cancels a forked fiber's sleep", async () => {
 
 const nap = (ms: number) => Clock.sleep(ms).map(() => "done" as const);
 
-test("Clock.manual: sleeps wait for advance and time is shared with forks", async () => {
-  const clock = Clock.manual();
-  const seen: string[] = [];
-  const p = runPromise(
-    Kyoot.gen(function* () {
-      const f = yield* Async.fork(nap(20).map(() => seen.push("child")));
-      yield* nap(10);
-      seen.push("parent");
-      yield* Async.join(f);
-    }).pipe(Fail.orThrow, clock.handler),
+test("timeout under Sim: fires without real waiting", () => {
+  const r = Sim.run(Fiber.timeout(1_000_000, nap(2_000_000)).pipe(Fail.run), { seed: 0 });
+  assert.equal(r.now, 1_000_000);
+  assert.ok(
+    r.exit.ok &&
+      !r.exit.value.ok &&
+      r.exit.value.cause._tag === "Fail" &&
+      r.exit.value.cause.error instanceof Fiber.Timeout,
   );
-  await clock.advance(10);
-  assert.deepEqual(seen, ["parent"]);
-  assert.equal(clock.now, 10);
-  await clock.advance(10);
-  await p;
-  assert.deepEqual(seen, ["parent", "child"]);
-  assert.equal(clock.now, 20);
 });
 
-test("Clock.manual: a woken fiber that sleeps again inside the window is woken too", async () => {
-  const clock = Clock.manual();
-  const p = runPromise(
-    Kyoot.gen(function* () {
-      yield* Clock.sleep(5);
-      yield* Clock.sleep(5);
-      return "x";
-    }).pipe(clock.handler),
-  );
-  await clock.advance(10);
-  assert.equal(await p, "x");
+test("timeout under Sim: the fast path wins", () => {
+  const r = Sim.run(Fiber.timeout(1_000, nap(10)), { seed: 0 });
+  assert.equal(r.now, 10);
+  assert.deepEqual(r.exit, { ok: true, value: "done" });
 });
 
-test("timeout with Clock.manual: fires without real waiting", async () => {
-  const clock = Clock.manual();
-  const p = runPromise(Async.timeout(1_000_000, nap(2_000_000)).pipe(clock.handler, Fail.run));
-  await clock.advance(1_000_000);
-  const r = await p;
-  assert.ok(!r.ok && r.cause._tag === "Fail" && r.cause.error instanceof Async.Timeout);
-});
-
-test("timeout with Clock.manual: the fast path wins", async () => {
-  const clock = Clock.manual();
-  const p = runPromise(Async.timeout(1_000, nap(10)).pipe(clock.handler, Fail.orThrow));
-  await clock.advance(10);
-  assert.equal(await p, "done");
-});
-
-test("timeout's sleep goes through the provided clock, so intercepts see it", async () => {
+test("timeout's sleep goes through the provided clock, so intercepts see it", () => {
   const seen: number[] = [];
-  const clock = Clock.manual();
   const spy = Clock.intercept({ sleep: (ms, next) => (seen.push(ms), next(ms)) });
-  const p = runPromise(Async.timeout(40, nap(10_000)).pipe(spy, clock.handler, Fail.run));
-  await clock.advance(40);
-  const r = await p;
+  const r = Sim.run(Fiber.timeout(40, nap(10_000)).pipe(spy, Fail.run), { seed: 0 });
   assert.deepEqual(
     seen.sort((a, b) => a - b),
     [40, 10_000],
   );
-  assert.ok(!r.ok);
+  assert.ok(r.exit.ok && !r.exit.value.ok);
 });

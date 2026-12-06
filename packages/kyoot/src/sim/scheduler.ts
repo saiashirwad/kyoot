@@ -23,9 +23,7 @@ export type SimKey = ConcurrencyKey | "random" | "fail";
 
 export type Simulable<S extends Row> = Only<S, SimKey>;
 
-export type SimProgram<A, S extends Row> =
-  | (Kyoot<A, S> & Simulable<S>)
-  | (() => Kyoot<A, S> & Simulable<S>);
+export type SimProgram<A, S extends Row> = Kyoot<A, S> & Simulable<S>;
 
 export interface RunOptions {
   readonly seed: number;
@@ -89,10 +87,9 @@ export function run<A, S extends Row>(
 }
 
 function simulate<A, S extends Row>(
-  source: SimProgram<A, S>,
+  program: SimProgram<A, S>,
   options: RunOptions,
 ): SimResult<A, FailOf<S>> {
-  const program = typeof source === "function" ? source() : source;
   const { seed, maxSteps = 100_000, strategy = random() } = options;
   const pick = strategy.chooser(seed);
   const choices: number[] = [];

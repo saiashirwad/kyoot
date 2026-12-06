@@ -3,7 +3,7 @@ import * as fsp from "node:fs/promises";
 import type { Kyoot as K, Row } from "kyoot";
 import * as Command from "./command.ts";
 import * as FileSystem from "./fs.ts";
-import { Async } from "kyoot/async";
+import * as Async from "kyoot/async";
 
 const codes: Record<string, FileSystem.Code> = {
   ENOENT: "NotFound",

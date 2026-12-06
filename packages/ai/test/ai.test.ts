@@ -157,7 +157,9 @@ test("events: text from the provider, calls and results from the loop", () => {
           );
       }),
       evaluate,
-      Events.forEach((e) => events.push(e)),
+      Events.handle((e) => {
+        events.push(e);
+      }),
       Fail.orThrow,
     ),
   );

@@ -181,9 +181,29 @@ export type Control<K extends string, P, A, ROp> = <B, S extends Row & { [k in K
   k: Kyoot<B, S>,
 ) => Kyoot<B | ValueOf<ROp>, MergeAll<Omit<S, K> | RowsOf<ROp>>>;
 
-export const effect =
-  <P, A, C extends Row = {}>() =>
-  <const K extends string>(key: K) => {
+export interface DeclaredEffect<K extends string, P, A, C extends Row = {}> {
+  (payload: P): Performed<K, P, A, C>;
+  readonly key: K;
+  readonly handle: <R extends A | Kyoot<A, any>>(onOp: (payload: P) => R) => Handle<K, P, A, R, C>;
+  readonly handleWith: <R extends A | Kyoot<A, any>>(
+    make: () => (payload: P) => R,
+  ) => Handle<K, P, A, R, C>;
+  readonly control: <ROp extends AnyKyoot>(
+    onOp: (payload: P, resume: Resume<A, C>) => ROp,
+  ) => Control<K, P, A, ROp>;
+  readonly controlWith: <ROp extends AnyKyoot>(
+    make: () => (payload: P, resume: Resume<A, C>) => ROp,
+  ) => Control<K, P, A, ROp>;
+  readonly intercept: Intercept<K, P, A, C>;
+}
+
+export interface EffectSpec<P, A, C extends Row = {}> {
+  <const K extends string>(key: K): DeclaredEffect<K, P, A, C>;
+  readonly _spec?: (p: P, a: A, c: C) => void;
+}
+
+export const effect = <P, A, C extends Row = {}>(): EffectSpec<P, A, C> =>
+  (<const K extends string>(key: K): DeclaredEffect<K, P, A, C> => {
     const perform = (payload: P) => makeOp(key, payload) as Performed<K, P, A, C>;
     const handle =
       <R extends A | Kyoot<A, any>>(onOp: (payload: P) => R): Handle<K, P, A, R, C> =>
@@ -215,7 +235,7 @@ export const effect =
       controlWith,
       intercept: makeIntercept<K, P, A, C>(key),
     });
-  };
+  }) as EffectSpec<P, A, C>;
 
 // A declared effect, as effect<P, A, C>()(key) returns it.
 type Declared = {
@@ -242,7 +262,7 @@ type HandlerIn<E extends Declared> = (
 ) => AnswerIn<E> | Kyoot<AnswerIn<E>, any>;
 
 // One handler per effect, keyed by the same names; payload and answer come from the declarations.
-export type Handlers<Es extends Effects> = { [N in keyof Es]: HandlerIn<Es[N]> };
+type Handlers<Es extends Effects> = { [N in keyof Es]: HandlerIn<Es[N]> };
 // The row of a group: each effect's key mapped to its operation. Used to check the program's row.
 type RowOf<Es extends Effects> = {
   [N in keyof Es as Es[N]["key"]]?: Op<PayloadIn<Es[N]>, AnswerIn<Es[N]>>;
@@ -254,11 +274,11 @@ type DirectRowsOf<Es extends Effects, H extends Handlers<Es>> = {
 
 // Handles a group of declared effects at once: one direct handler per effect, keyed by the same
 // names. Plain return values take the fast path; Kyoot returns perform their effects and resume.
-export type HandleAll<Es extends Effects, H extends Handlers<Es>> = <B, S extends Row & RowOf<Es>>(
+type HandleAll<Es extends Effects, H extends Handlers<Es>> = <B, S extends Row & RowOf<Es>>(
   k: Kyoot<B, S>,
 ) => Kyoot<B, MergeAll<Omit<S, Es[keyof Es]["key"]> | DirectRowsOf<Es, H>>>;
 
-export const handleAll =
+const handleAll =
   <const Es extends Effects, H extends Handlers<Es>>(effects: Es, handlers: H): HandleAll<Es, H> =>
   (k) =>
     Object.entries(effects as unknown as Record<string, Loose>).reduce(
@@ -267,25 +287,74 @@ export const handleAll =
     ) as never;
 
 // Interceptors for some of a group's effects, keyed by name; the rest pass through untouched.
-export type Interceptors<Es extends Effects> = {
+type Interceptors<Es extends Effects> = {
   [N in keyof Es]?: Parameters<Es[N]["intercept"]>[0];
 };
 
-export const interceptAll =
-  <const Es extends Effects, H extends Interceptors<Es>>(effects: Es, interceptors: H) =>
-  <B, S extends Row>(
-    k: Kyoot<B, S>,
-  ): Kyoot<
-    B,
-    MergeAll<
-      | Omit<S, Es[keyof H & keyof Es]["key"]>
-      | RowsOf<Extract<ReturnOf<NonNullable<H[keyof H]>>, AnyKyoot>>
-    >
-  > =>
+type InterceptAll<Es extends Effects, H extends Interceptors<Es>> = <B, S extends Row>(
+  k: Kyoot<B, S>,
+) => Kyoot<
+  B,
+  MergeAll<
+    | Omit<S, Es[keyof H & keyof Es]["key"]>
+    | RowsOf<Extract<ReturnOf<NonNullable<H[keyof H]>>, AnyKyoot>>
+  >
+>;
+
+const interceptAll =
+  <const Es extends Effects, H extends Interceptors<Es>>(
+    effects: Es,
+    interceptors: H,
+  ): InterceptAll<Es, H> =>
+  (k) =>
     Object.entries(effects as unknown as Record<string, Loose>).reduce(
       (acc, [n, e]) => (interceptors[n] ? e.intercept(interceptors[n])(acc) : acc),
       k as AnyKyoot,
     ) as never;
+
+type ServiceDefs = Record<string, EffectSpec<any, any, any>>;
+
+type ServiceOp<Prefix extends string, N extends string, D> =
+  D extends EffectSpec<infer P, infer A, infer C>
+    ? DeclaredEffect<`${Prefix}/${N}`, P, A, C>
+    : never;
+
+type ServiceOps<Prefix extends string, Defs extends ServiceDefs> = {
+  readonly [N in keyof Defs & string]: ServiceOp<Prefix, N, Defs[N]>;
+};
+
+export type Service<Prefix extends string, Defs extends ServiceDefs> = ServiceOps<Prefix, Defs> & {
+  readonly handle: <H extends Handlers<ServiceOps<Prefix, Defs>>>(
+    handlers: H,
+  ) => HandleAll<ServiceOps<Prefix, Defs>, H>;
+  readonly handleWith: <H extends Handlers<ServiceOps<Prefix, Defs>>>(
+    make: () => H,
+  ) => HandleAll<ServiceOps<Prefix, Defs>, H>;
+  readonly intercept: <H extends Interceptors<ServiceOps<Prefix, Defs>>>(
+    interceptors: H,
+  ) => InterceptAll<ServiceOps<Prefix, Defs>, H>;
+};
+
+export const service = <const Prefix extends string, const Defs extends ServiceDefs>(
+  prefix: Prefix,
+  defs: Defs,
+): Service<Prefix, Defs> => {
+  const ops: Record<string, Declared> = {};
+  for (const [name, def] of Object.entries(defs)) {
+    ops[name] = def(`${prefix}/${name}`) as unknown as Declared;
+  }
+  const handle = (handlers: Record<string, unknown>) => handleAll(ops, handlers as never);
+  const handleWith =
+    (make: () => Record<string, unknown>) =>
+    (k: AnyKyoot): AnyKyoot =>
+      unit.flatMap(() => handle(make())(k as never));
+  const intercept = (interceptors: Record<string, unknown>) =>
+    interceptAll(ops, interceptors as never);
+  return Object.assign({ ...ops }, { handle, handleWith, intercept }) as unknown as Service<
+    Prefix,
+    Defs
+  >;
+};
 
 export const collect =
   <const K extends string>(key: K) =>

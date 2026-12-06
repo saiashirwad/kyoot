@@ -10,15 +10,15 @@ import type { Kyoot as KyootType } from "./model.ts";
 import { runSync, step } from "./step.ts";
 import type { Row } from "./types.ts";
 
-export { catchDefect, effect, ensuring, handleAll, interceptAll } from "./core.ts";
+export { catchDefect, effect, ensuring, service } from "./core.ts";
 export type {
   Control,
+  DeclaredEffect,
+  EffectSpec,
   Handle,
-  HandleAll,
-  Handlers,
   Intercept,
-  Interceptors,
   Resume,
+  Service,
 } from "./core.ts";
 export type { Done, Pending, Step } from "./step.ts";
 export type { Answer, MergeAll, Only, Op, Payload, Row } from "./types.ts";

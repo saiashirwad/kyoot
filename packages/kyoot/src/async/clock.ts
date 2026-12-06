@@ -1,4 +1,4 @@
-import { answering, effect, gen, interceptAll, type Interceptors } from "../core.ts";
+import { effect, gen, service } from "../core.ts";
 import type { Kyoot } from "../model.ts";
 import type { MergeAll, Op, Row } from "../types.ts";
 import { fromPromise, type AsyncRow } from "./promise.ts";
@@ -6,10 +6,10 @@ import { fromPromise, type AsyncRow } from "./promise.ts";
 // Time is two data effects, clock/sleep and clock/now. runPromise answers them with real timers and
 // Sim.run with virtual time, so most programs need no clock handler at all. The handlers below
 // replace the driver's answer for one subtree.
-const sleeping = effect<number, void>()("clock/sleep");
-const nowing = effect<void, number>()("clock/now");
-
-const ops = { sleep: sleeping, now: nowing };
+const clock = service("clock", {
+  sleep: effect<number, void>(),
+  now: effect<void, number>(),
+});
 
 export { now, sleep } from "./effects.ts";
 
@@ -19,8 +19,7 @@ type ClockKey = keyof ClockRow;
 
 type Handled<A, S extends Row, R extends Row = {}> = Kyoot<A, MergeAll<Omit<S, ClockKey> | R>>;
 
-export const intercept = <H extends Interceptors<typeof ops>>(interceptors: H) =>
-  interceptAll(ops, interceptors);
+export const intercept = clock.intercept;
 
 // Sleeps finish at once and add up; answers [value, elapsed].
 export const virtual = <A, S extends Row & Partial<ClockRow>>(
@@ -29,10 +28,12 @@ export const virtual = <A, S extends Row & Partial<ClockRow>>(
   gen(function* () {
     let now = 0;
     const a = yield* k.pipe(
-      sleeping.handle((ms) => {
-        now += ms;
+      clock.handle({
+        sleep: (ms) => {
+          now += ms;
+        },
+        now: () => now,
       }),
-      answering("clock/now", () => now),
     );
     return [a, now] as const;
   }) as never;
@@ -70,8 +71,10 @@ export const manual = (): ManualClock => {
     },
     handler: (k) =>
       k.pipe(
-        sleeping.handle((ms) => fromPromise((signal) => sleepUntil(ms, signal))),
-        answering("clock/now", () => now),
+        clock.handle({
+          sleep: (ms) => fromPromise((signal) => sleepUntil(ms, signal)),
+          now: () => now,
+        }),
       ) as never,
     // Wakes sleepers in deadline order, letting woken fibers run (and sleep again) before moving on.
     async advance(ms) {

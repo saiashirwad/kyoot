@@ -6,7 +6,7 @@ const Greeting = Env.tag<string>()("greeting");
 
 const program = Kyoot.gen(function* () {
   const config = yield* Config;
-  const greeting = yield* Greeting.get();
+  const greeting = yield* Greeting;
 
   return { config, greeting };
 });

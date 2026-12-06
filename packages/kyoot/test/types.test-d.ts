@@ -1,4 +1,4 @@
-import { effect, ensuring, handleAll, Kyoot } from "../src/index.ts";
+import { effect, ensuring, Kyoot, service } from "../src/index.ts";
 import * as Emit from "../src/effects/emit.ts";
 import * as Env from "../src/effects/env.ts";
 import * as Fail from "../src/effects/fail.ts";
@@ -276,7 +276,7 @@ const makeDb = Kyoot.gen(function* () {
   return { query: (sql: string) => Async.fromPromise(async () => sql) };
 });
 
-const usesDb = Db.get().flatMap((db) => db.query("select 1"));
+const usesDb = Db.flatMap((db) => db.query("select 1"));
 const provided = usesDb.pipe(Db.provide(makeDb));
 type _providedRow = Expect<
   Equal<keyof RowsOf<typeof provided>, "async" | "env/config" | "resource">
@@ -365,16 +365,17 @@ Echo.handle((_p: number) => "x");
 // @ts-expect-error an annotated resume must match the declaration
 Echo.control((_p, resume: Resume<number>) => resume(1));
 
-// handleAll checks each handler against its own declaration.
-const Peek = effect<void, number>()("peek");
-const Poke2 = effect<string, void>()("poke2");
-const group = { peek: Peek, poke: Poke2 };
+// service checks each handler against its own declaration.
+const Group = service("group", {
+  peek: effect<void, number>(),
+  poke: effect<string, void>(),
+});
 const both = Kyoot.gen(function* () {
-  yield* Poke2("x");
-  return yield* Peek(undefined);
+  yield* Group.poke("x");
+  return yield* Group.peek(undefined);
 });
 const grouped = both.pipe(
-  handleAll(group, {
+  Group.handle({
     peek: () => 1,
     poke: (s) => (s.length === 0 ? undefined : undefined),
   }),
@@ -382,27 +383,27 @@ const grouped = both.pipe(
 type _grouped = Expect<Equal<RowsOf<typeof grouped>, {}>>;
 // a handler's program adds its row
 const logging = both.pipe(
-  handleAll(group, {
+  Group.handle({
     peek: () => Fail.fail("no" as const),
     poke: () => undefined,
   }),
 );
 type _logging = Expect<Equal<keyof RowsOf<typeof logging>, "fail">>;
-handleAll(group, {
+Group.handle({
   // @ts-expect-error answer is typed from the declaration
   peek: () => "one",
   poke: () => undefined,
 });
 // @ts-expect-error every effect in the group needs a handler
-handleAll(group, { peek: () => 1 });
-handleAll(group, {
+Group.handle({ peek: () => 1 });
+Group.handle({
   peek: () => 1,
   // @ts-expect-error an annotated payload must match the declaration
   poke: (_s: number) => {},
 });
-const Other = effect<void, string>()("peek");
+const Other = effect<void, string>()("group/peek");
 // @ts-expect-error the program's row must hold the group's effects at their declared types
-Other(undefined).pipe(handleAll(group, { peek: () => 1, poke: () => undefined }));
+Other(undefined).pipe(Group.handle({ peek: () => 1, poke: () => undefined }));
 
 declare const first: boolean;
 const twoAsks = Kyoot.gen(function* () {

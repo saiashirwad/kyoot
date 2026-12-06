@@ -13,18 +13,18 @@
  *
  *   node packages/kyoot/examples/sim/tickets.ts
  */
-import { effect, Kyoot, type Row } from "../../src/index.ts";
+import { effect, Kyoot, service, type Row } from "../../src/index.ts";
 import { Async, runPromise } from "../../src/async/index.ts";
 import * as Sim from "../../src/sim/index.ts";
 
 // The outside world, declared as ordinary effects. Sim answers them from a fake world; in
 // production a handler does (see `live` below).
-const Db = {
-  get: effect<string, number>()("db/get"),
-  set: effect<{ key: string; value: number }, void>()("db/set"),
+const Db = service("db", {
+  get: effect<string, number>(),
+  set: effect<{ key: string; value: number }, void>(),
   // Writes only if the value is still `expected`; answers whether it did.
-  cas: effect<{ key: string; expected: number; value: number }, boolean>()("db/cas"),
-};
+  cas: effect<{ key: string; expected: number; value: number }, boolean>(),
+});
 const Charge = effect<{ fan: string; cents: number }, void>()("payments/charge");
 
 export const buyTicket = (fan: string) =>
@@ -82,11 +82,12 @@ export const live = () => {
     Async.fromPromise(() => new Promise<A>((resolve) => setTimeout(() => resolve(f()), 1)));
   const handle = <A, S extends Row>(k: Kyoot<A, S>) =>
     k.pipe(
-      Db.get.handle((key) => io(() => db.get(key) ?? 0)),
-      Db.set.handle(({ key, value }) => io(() => void db.set(key, value))),
-      Db.cas.handle(({ key, expected, value }) =>
-        io(() => db.get(key) === expected && (db.set(key, value), true)),
-      ),
+      Db.handle({
+        get: (key) => io(() => db.get(key) ?? 0),
+        set: ({ key, value }) => io(() => void db.set(key, value)),
+        cas: ({ key, expected, value }) =>
+          io(() => db.get(key) === expected && (db.set(key, value), true)),
+      }),
       Charge.handle(({ fan }) => io(() => void charged.push(fan))),
     );
   return { charged, handlers: Async.provide(handle) };

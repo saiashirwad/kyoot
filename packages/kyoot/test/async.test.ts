@@ -427,11 +427,7 @@ test("all: a failure stops scheduling the rest", async () => {
 test("fork: a fiber installs the Env it needs", async () => {
   const Name = Env.tag<string>()("name");
   const prog = Kyoot.gen(function* () {
-    const fiber = yield* Async.fork(
-      Name.get()
-        .map((n) => `hi ${n}`)
-        .pipe(Name.provide("kyoot")),
-    );
+    const fiber = yield* Async.fork(Name.map((n) => `hi ${n}`).pipe(Name.provide("kyoot")));
     return yield* Async.join(fiber);
   });
   assert.equal(await runPromise(prog), "hi kyoot");

@@ -1,5 +1,5 @@
-import { effect, handleAll, interceptAll } from "kyoot";
-import type { Handlers, Interceptors, Op as RowOp } from "kyoot";
+import { effect, service } from "kyoot";
+import type { Op as RowOp } from "kyoot";
 
 export type Code =
   | "NotFound"
@@ -71,27 +71,24 @@ type Failing = { fail: RowOp<FsError, never> };
 
 export type FsRow = { [N in Name as `fs/${N}`]: RowOp<Payload[N], Answer[N]> };
 
-const op = <N extends Name>() => effect<Payload[N], Answer[N], Failing>();
-
-// One effect per operation: handle or intercept just the ones you care about.
-export const ops = {
-  readFile: op<"readFile">()("fs/readFile"),
-  writeFile: op<"writeFile">()("fs/writeFile"),
-  appendFile: op<"appendFile">()("fs/appendFile"),
-  readDir: op<"readDir">()("fs/readDir"),
-  stat: op<"stat">()("fs/stat"),
-  exists: op<"exists">()("fs/exists"),
-  mkdir: op<"mkdir">()("fs/mkdir"),
-  remove: op<"remove">()("fs/remove"),
-  rename: op<"rename">()("fs/rename"),
-};
+// One effect per operation: handle or intercept all of them, or just the ones you care about.
+export const ops = service("fs", {
+  readFile: effect<Payload["readFile"], Answer["readFile"], Failing>(),
+  writeFile: effect<Payload["writeFile"], Answer["writeFile"], Failing>(),
+  appendFile: effect<Payload["appendFile"], Answer["appendFile"], Failing>(),
+  readDir: effect<Payload["readDir"], Answer["readDir"], Failing>(),
+  stat: effect<Payload["stat"], Answer["stat"], Failing>(),
+  exists: effect<Payload["exists"], Answer["exists"], Failing>(),
+  mkdir: effect<Payload["mkdir"], Answer["mkdir"], Failing>(),
+  remove: effect<Payload["remove"], Answer["remove"], Failing>(),
+  rename: effect<Payload["rename"], Answer["rename"], Failing>(),
+});
 
 // Handle every operation at once; one call, so the handlers can share state.
-export const handle = <H extends Handlers<typeof ops>>(handlers: H) => handleAll(ops, handlers);
+export const handle = ops.handle;
 
 // Intercept only the operations given; the rest pass through untouched.
-export const intercept = <H extends Interceptors<typeof ops>>(interceptors: H) =>
-  interceptAll(ops, interceptors);
+export const intercept = ops.intercept;
 
 export const readFile = (path: string) => ops.readFile({ path });
 

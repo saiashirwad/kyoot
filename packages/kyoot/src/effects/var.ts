@@ -1,4 +1,4 @@
-import { effect, gen, handleAll, type Intercept } from "../core.ts";
+import { effect, gen, service, type Intercept } from "../core.ts";
 import type { Kyoot } from "../model.ts";
 import type { MergeAll, Op, Row } from "../types.ts";
 
@@ -28,30 +28,33 @@ export interface Tag<Id extends string, V> {
 export const tag =
   <V>() =>
   <const Id extends string>(id: Id): Tag<Id, V> => {
-    const get = effect<void, V>()(`var/${id}/get` as const);
-    const set = effect<V, void>()(`var/${id}/set` as const);
-    const update = effect<(value: V) => V, void>()(`var/${id}/update` as const);
-    const getOp = get(undefined);
+    const ops = service(`var/${id}` as const, {
+      get: effect<void, V>(),
+      set: effect<V, void>(),
+      update: effect<(value: V) => V, void>(),
+    });
+    const getOp = ops.get(undefined);
     return {
       get: () => getOp,
-      set,
-      update,
-      intercept: { get: get.intercept, set: set.intercept, update: update.intercept },
+      set: ops.set,
+      update: ops.update,
+      intercept: {
+        get: ops.get.intercept,
+        set: ops.set.intercept,
+        update: ops.update.intercept,
+      },
       run: (initial) => (k) =>
         gen(function* () {
           let value = initial;
-          const a = yield* handleAll(
-            { get, set, update },
-            {
-              get: () => value,
-              set: (v) => {
-                value = v;
-              },
-              update: (f) => {
-                value = f(value);
-              },
+          const a = yield* ops.handle({
+            get: () => value,
+            set: (v) => {
+              value = v;
             },
-          )(k as never);
+            update: (f) => {
+              value = f(value);
+            },
+          })(k as never);
           return [a, value] as const;
         }) as never,
     };

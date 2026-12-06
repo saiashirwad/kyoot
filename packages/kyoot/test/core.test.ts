@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { catchDefect, makeHandler, makeOp, op, succeed } from "../src/core.ts";
-import { effect, handleAll, Kyoot } from "../src/index.ts";
+import { effect, Kyoot, service } from "../src/index.ts";
 import * as Emit from "../src/effects/emit.ts";
 import * as Env from "../src/effects/env.ts";
 import * as Fail from "../src/effects/fail.ts";
@@ -472,19 +472,24 @@ test("resume.with computes the answer at the op, so a throw lands where the op w
   assert.equal(Kyoot.runSync(Parse("42").pipe(parse)), 42);
 });
 
-test("handleAll handles a group of effects over shared state", () => {
-  const Get = effect<void, number>()("g");
-  const Put = effect<number, void>()("p");
+test("service handles a group of effects over shared state", () => {
+  const Store = service("store", {
+    get: effect<void, number>(),
+    put: effect<number, void>(),
+  });
   let total = 0;
   const program = Kyoot.gen(function* () {
-    yield* Put(2);
-    yield* Put(3);
-    return yield* Get(undefined);
+    yield* Store.put(2);
+    yield* Store.put(3);
+    return yield* Store.get(undefined);
   });
   assert.equal(
     Kyoot.runSync(
       program.pipe(
-        handleAll({ get: Get, put: Put }, { get: () => total, put: (n) => void (total += n) }),
+        Store.handle({
+          get: () => total,
+          put: (n) => void (total += n),
+        }),
       ),
     ),
     5,

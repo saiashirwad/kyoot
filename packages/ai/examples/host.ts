@@ -1,17 +1,17 @@
 import { effect, Kyoot } from "kyoot";
 import * as Fail from "kyoot/fail";
-import { AI, Events, needsApproval, Tool, type Completion } from "@kyoot/ai";
+import { AI, Events, Tool, type Completion, type ToolInvocation } from "@kyoot/ai";
 import { z } from "zod";
 
 const Forecast = effect<{ city: string }, string>()("forecast");
-const forecast = needsApproval(
-  Tool("forecast", "Weather for a city", z.object({ city: z.string() }), Forecast),
-);
+const Approve = effect<ToolInvocation, boolean>()("ai/approve");
+const forecast = Tool("forecast", "Weather for a city", z.object({ city: z.string() }), Forecast);
 
-const agent = AI.ask("Do I need an umbrella in Pune?", { tools: [forecast] }).pipe(
-  Events.discard,
-  Fail.orThrow,
-);
+const agent = AI.ask("Do I need an umbrella in Pune?", {
+  tools: [forecast],
+  aroundTool: (call, next) =>
+    Approve(call).flatMap((ok) => (ok ? next(call.args) : Kyoot.succeed({ denied: true }))),
+}).pipe(Events.discard, Fail.orThrow);
 
 export const host = (modelReplies: Completion[]) => {
   const requests: [key: string, payload: unknown][] = [];

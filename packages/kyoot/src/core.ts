@@ -118,9 +118,9 @@ type Interceptor<K extends string, P, A, C extends Row, Ret> = (
 
 type Interception<K extends string, P, A, Ret> = <B, S extends Row & { [k in K]?: Op<P, A> }>(
   k: Kyoot<B, S>,
-) => Kyoot<B, MergeAll<Omit<S, K> | RowsOf<Ret>>>;
+) => Kyoot<B, MergeAll<Omit<S, K> | RowsOf<Extract<Ret, AnyKyoot>>>>;
 
-export type Intercept<K extends string, P, A, C extends Row = {}> = <Ret extends Kyoot<A, any>>(
+export type Intercept<K extends string, P, A, C extends Row = {}> = <Ret extends A | Kyoot<A, any>>(
   f: Interceptor<K, P, A, C, Ret>,
 ) => Interception<K, P, A, Ret>;
 
@@ -147,7 +147,10 @@ export const makeIntercept = <K extends string, P, A, C extends Row = {}>(
   const nexts: Array<(p: P) => never> = [];
   const nextPast = (past: number) => (nexts[past] ??= (p: P) => makeOp(key, p, past) as never);
   return (f) => {
-    const onOp: OnOp = (payload, resume, past) => resume.with(f(payload, nextPast(past)));
+    const onOp: OnOp = (payload, resume, past) => {
+      const r = f(payload, nextPast(past));
+      return isKyoot(r) ? resume.with(r) : resume(r as A);
+    };
     return (k) => makeHandler(key, k, onOp) as never;
   };
 };

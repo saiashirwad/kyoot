@@ -1,4 +1,4 @@
-import { catchDefect, makeHandler, makeIntercept, op, succeed } from "../core.ts";
+import { catchDefect, isKyoot, makeHandler, makeIntercept, op, succeed } from "../core.ts";
 import type { AnyKyoot, Kyoot } from "../model.ts";
 import type { MergeAll, Op, Payload, Row } from "../types.ts";
 import { Result } from "./result.ts";
@@ -38,10 +38,17 @@ export const fromResult = <E, A = never>(r: Result<E, A>): Kyoot<A, FailRow<E>> 
   }
 };
 
+type RecoveryValue<R> = R extends Kyoot<infer B, any> ? B : R;
+type RecoveryRow<R> = R extends Kyoot<any, infer S> ? S : {};
+
+const toKyoot = (r: unknown): AnyKyoot => (isKyoot(r) ? r : succeed(r));
+
 export const catchAll =
-  <E, A2, S2 extends Row>(f: (e: E) => Kyoot<A2, S2>) =>
-  <A, S extends Row & { fail?: Op<E, never> }>(k: Kyoot<A, S>) =>
-    handleFail(k, (e: E) => f(e));
+  <E, R>(f: (e: E) => R) =>
+  <A, S extends Row & { fail?: Op<E, never> }>(
+    k: Kyoot<A, S>,
+  ): Kyoot<A | RecoveryValue<R>, MergeAll<Omit<S, "fail"> | RecoveryRow<R>>> =>
+    handleFail(k, (e: E) => toKyoot(f(e))) as never;
 
 export const orThrow = <A, S extends Row & { fail?: Op<unknown, never> }>(k: Kyoot<A, S>) =>
   handleFail(k, (e): Kyoot<never> => {
@@ -53,13 +60,13 @@ type Tagged = { readonly _tag: string };
 type Refail<S extends Row, E> = Omit<S, "fail"> | FailRow<E>;
 
 export const catchTag =
-  <T extends string, E extends { _tag: T }, A2, S2 extends Row>(
-    tag: T,
-    f: (e: E) => Kyoot<A2, S2>,
-  ) =>
+  <T extends string, E extends { _tag: T }, R>(tag: T, f: (e: E) => R) =>
   <A, S extends Row & { fail?: Op<Tagged, never> }>(
     k: Kyoot<A, S>,
-  ): Kyoot<A | A2, MergeAll<Refail<S, Exclude<Payload<S, "fail">, { _tag: T }>> | S2>> =>
-    catchAll((e: Tagged): AnyKyoot => (e._tag === tag ? f(e as E) : fail(e)))(k) as never;
+  ): Kyoot<
+    A | RecoveryValue<R>,
+    MergeAll<Refail<S, Exclude<Payload<S, "fail">, { _tag: T }>> | RecoveryRow<R>>
+  > =>
+    catchAll((e: Tagged): AnyKyoot => (e._tag === tag ? toKyoot(f(e as E)) : fail(e)))(k) as never;
 
 export const mapError = <E, E2>(f: (e: E) => E2) => catchAll((e: E) => fail(f(e)));

@@ -198,7 +198,7 @@ test("Resource inside a catchTag that passes the failure on: the outer catch rel
     yield* Fail.fail(new Boom());
   }).pipe(
     Resource.run,
-    Fail.catchTag("Other", () => Kyoot.succeed(undefined)),
+    Fail.catchTag("Other", () => undefined),
     Fail.run,
     Kyoot.runSync,
   );

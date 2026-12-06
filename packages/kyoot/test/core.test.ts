@@ -284,16 +284,14 @@ test("a throw inside onOp is a defect raised where the handler is installed", ()
 
 test("resume.with continues the program at the op, where its own handlers see it", () => {
   const Fetch = effect<string, string, { fail: Op<string, never> }>()("fetch");
-  const program = Fetch("a").pipe(Fail.catchAll((e: string) => Kyoot.succeed(`caught ${e}`)));
+  const program = Fetch("a").pipe(Fail.catchAll((e: string) => `caught ${e}`));
   const failing = Fetch.handle((url) => Fail.fail(`no ${url}`));
   assert.equal(Kyoot.runSync(program.pipe(failing)), "caught no a");
 });
 
 test("intercept answers some ops and performs the rest for the handler outside", () => {
   const Fetch = effect<string, string>()("fetch");
-  const cache = Fetch.intercept((url, next) =>
-    url === "hot" ? Kyoot.succeed("cached") : next(url),
-  );
+  const cache = Fetch.intercept((url, next) => (url === "hot" ? "cached" : next(url)));
   const live = Fetch.handle((url) => `fetched ${url}`);
   const program = Kyoot.gen(function* () {
     return [yield* Fetch("hot"), yield* Fetch("cold")];
@@ -323,9 +321,7 @@ test("an intercept keeps its state in a closure made per run", () => {
       return yield* k.pipe(
         Fetch.intercept((url, next) => {
           const hit = cache.get(url);
-          return hit !== undefined
-            ? Kyoot.succeed(hit)
-            : next(url).map((a) => (cache.set(url, a), a));
+          return hit !== undefined ? hit : next(url).map((a) => (cache.set(url, a), a));
         }),
       );
     });
@@ -344,7 +340,7 @@ test("Clock, Log, and Random intercept: scale time, redact, fix the dice", () =>
   const redact = Log.intercept((e, next) =>
     next({ ...e, message: e.message.replace(/\d{4}/g, "****") }),
   );
-  const loaded = Random.intercept(() => Kyoot.succeed(0.5));
+  const loaded = Random.intercept(() => 0.5);
   const program = Kyoot.gen(function* () {
     yield* Clock.sleep(1000);
     yield* Log.info("card 4242");
@@ -410,9 +406,7 @@ test("Var intercept validates a set; the failure lands at the set", () => {
   );
   const program = Kyoot.gen(function* () {
     yield* Balance.set(5);
-    const refused = yield* Balance.set(-1).pipe(
-      Fail.catchTag("Negative", () => Kyoot.succeed("refused")),
-    );
+    const refused = yield* Balance.set(-1).pipe(Fail.catchTag("Negative", () => "refused"));
     return [yield* Balance.get(), refused];
   });
   const [[v, refused], final] = program.pipe(guard, Balance.run(0), Fail.orThrow, Kyoot.runSync);

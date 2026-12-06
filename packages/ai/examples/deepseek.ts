@@ -3,7 +3,7 @@ import * as Fail from "kyoot/fail";
 import * as Log from "kyoot/log";
 import * as Random from "kyoot/random";
 import * as Var from "kyoot/var";
-import { AI, Deepseek, Events } from "@kyoot/ai";
+import { AI, Events, Provider } from "@kyoot/ai";
 import { z } from "zod";
 import { Async, runPromise } from "kyoot/async";
 
@@ -64,7 +64,13 @@ const debate = Kyoot.gen(function* () {
 
 const [[[, score]]] = await runPromise(
   debate
-    .pipe(Score.run({ Ada: 0, Linus: 0 }), Ada.run(), Linus.run(), Deepseek(), Events.print)
+    .pipe(
+      Score.run({ Ada: 0, Linus: 0 }),
+      Ada.run(),
+      Linus.run(),
+      Provider.deepseek(),
+      Events.print,
+    )
     .pipe(Log.print, Random.live, Fail.orThrow),
 );
 

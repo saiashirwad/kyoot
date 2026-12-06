@@ -72,13 +72,13 @@ export const liveGateway = () => {
   const charges: string[] = [];
   const handle = <A, S extends Row>(k: Kyoot<A, S>) =>
     k.pipe(
-      Gateway.handle((req, resume) =>
+      Gateway.handle((req) =>
         Async.fromPromise(
           () =>
             new Promise<{ status: 200 }>((resolve) =>
               setTimeout(() => (charges.push(req.order), resolve({ status: 200 })), 5),
             ),
-        ).flatMap(resume),
+        ),
       ),
     );
   return { charges, handlers: Async.provide(handle) };

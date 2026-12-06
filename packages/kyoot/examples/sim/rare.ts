@@ -86,13 +86,13 @@ export const live = () => {
   const io = <A>(f: () => A) => Async.fromPromise(async () => f());
   const handle = <A, S extends Row>(k: Kyoot<A, S>) =>
     k.pipe(
-      Version.get.handle((_, resume) => io(() => state.version).flatMap(resume)),
-      Version.bump.handle((_, resume) => io(() => ++state.version).flatMap(resume)),
-      Load.handle((v, resume) => io(() => `config v${v}`).flatMap(resume)),
-      Cache.get.handle((_, resume) => io(() => state.cached?.data).flatMap(resume)),
-      Cache.put.handle((entry, resume) => io(() => void (state.cached = entry)).flatMap(resume)),
-      Cache.clear.handle((_, resume) => io(() => void (state.cached = undefined)).flatMap(resume)),
-      Audit.handle((_, resume) => io(() => undefined).flatMap(resume)),
+      Version.get.handle(() => io(() => state.version)),
+      Version.bump.handle(() => io(() => ++state.version)),
+      Load.handle((v) => io(() => `config v${v}`)),
+      Cache.get.handle(() => io(() => state.cached?.data)),
+      Cache.put.handle((entry) => io(() => void (state.cached = entry))),
+      Cache.clear.handle(() => io(() => void (state.cached = undefined))),
+      Audit.handle(() => io(() => undefined)),
     );
   return { state, handlers: Async.provide(handle) };
 };

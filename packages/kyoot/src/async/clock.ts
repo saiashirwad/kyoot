@@ -29,9 +29,8 @@ export const virtual = <A, S extends Row & Partial<ClockRow>>(
   gen(function* () {
     let now = 0;
     const a = yield* k.pipe(
-      sleeping.handle((ms, resume) => {
+      sleeping.handle((ms) => {
         now += ms;
-        return resume(undefined);
       }),
       answering("clock/now", () => now),
     );
@@ -71,9 +70,7 @@ export const manual = (): ManualClock => {
     },
     handler: (k) =>
       k.pipe(
-        sleeping.handle((ms, resume) =>
-          resume.with(fromPromise((signal) => sleepUntil(ms, signal)) as never),
-        ),
+        sleeping.handle((ms) => fromPromise((signal) => sleepUntil(ms, signal))),
         answering("clock/now", () => now),
       ) as never,
     // Wakes sleepers in deadline order, letting woken fibers run (and sleep again) before moving on.

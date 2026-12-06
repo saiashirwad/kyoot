@@ -10,9 +10,9 @@ import type { Kyoot as KyootType } from "./model.ts";
 import { runSync, step } from "./step.ts";
 import type { Row } from "./types.ts";
 
-export { answerAll, catchDefect, effect, ensuring, handleAll, interceptAll } from "./core.ts";
+export { catchDefect, effect, ensuring, handleAll, interceptAll } from "./core.ts";
 export type {
-  AnswerAll,
+  Control,
   Handle,
   HandleAll,
   Handlers,

@@ -1,4 +1,4 @@
-import { KyootImpl, node, raise, succeed, unit } from "./core.ts";
+import { isKyoot, KyootImpl, makeHandler, makeOp, node, raise, succeed, unit } from "./core.ts";
 import type { AnyKyoot, OnOp, RuntimeResume } from "./model.ts";
 
 export type Outcome = "done" | "suspended" | "yielded";
@@ -52,14 +52,14 @@ class HandlerFrame implements Frame {
   readonly value?: undefined;
   readonly key: PropertyKey;
   readonly onOp: OnOp;
-  readonly answer: OnOp["answer"];
+  readonly direct: OnOp["direct"];
   readonly index: number;
   readonly prev: HandlerFrame | undefined;
 
   constructor(key: PropertyKey, onOp: OnOp, index: number, prev: HandlerFrame | undefined) {
     this.key = key;
     this.onOp = onOp;
-    this.answer = onOp.answer;
+    this.direct = onOp.direct;
     this.index = index;
     this.prev = prev;
   }
@@ -342,7 +342,15 @@ export class Machine {
         skip--;
         continue;
       }
-      if (h.answer !== undefined) return succeed(h.answer(payload));
+      if (h.direct !== undefined) {
+        const r = h.direct(payload);
+        if (!isKyoot(r)) return succeed(r);
+        const mask = new Mask(h, stack.length, this.mask);
+        this.mask = mask;
+        stack.push(mask);
+        const resume = resumer(mask);
+        return makeHandler("fail", r, (e) => resume.with(makeOp("fail", e))).flatMap(resume);
+      }
       const mask = new Mask(h, stack.length, this.mask);
       this.mask = mask;
       stack.push(mask);

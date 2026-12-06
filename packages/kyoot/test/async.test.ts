@@ -591,7 +591,7 @@ test("fork: a typed failure still ends the fiber's own scope", async () => {
 
 test("all: a user effect is handled inside each branch", async () => {
   const Ask = effect<string, number>()("ask");
-  const ask = (q: string) => Ask(q).pipe(Ask.handle((q, resume) => resume(q.length)));
+  const ask = (q: string) => Ask(q).pipe(Ask.handle((q) => q.length));
   assert.deepEqual(await runPromise(Async.all([ask("a"), ask("bb")])), [1, 2]);
 });
 

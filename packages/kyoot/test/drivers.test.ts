@@ -29,7 +29,7 @@ test("drivers: the same program runs under Sim.run and runPromise", async () => 
 
   const lookup = <A, S extends Row>(k: Kyoot<A, S>) =>
     k.pipe(
-      Lookup.handle((name, resume) =>
+      Lookup.handle((name) =>
         Async.fromPromise(
           (signal) =>
             new Promise<number>((resolve) => {
@@ -37,7 +37,7 @@ test("drivers: the same program runs under Sim.run and runPromise", async () => 
               signal.addEventListener("abort", () => clearTimeout(t));
               if (name !== "slow") resolve(2);
             }),
-        ).flatMap(resume),
+        ),
       ),
     );
   assert.deepEqual(await runPromise(program.pipe(Async.provide(lookup))), [2, "Timeout"]);
@@ -50,8 +50,7 @@ test("Async.provide reaches every fiber the program forks; a plain handler does 
     const f = yield* Async.fork(Async.fork(child).flatMap(Async.join));
     return [yield* Name(), yield* Async.join(f)];
   });
-  const named = <A, S extends Row>(k: Kyoot<A, S>) =>
-    k.pipe(Name.handle((_, resume) => resume("kyoot")));
+  const named = <A, S extends Row>(k: Kyoot<A, S>) => k.pipe(Name.handle(() => "kyoot"));
   assert.deepEqual(await runPromise(tree.pipe(Async.provide(named))), [
     "kyoot",
     "child sees kyoot",

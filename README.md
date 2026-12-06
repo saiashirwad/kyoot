@@ -27,7 +27,7 @@ const program = Kyoot.gen(function* () {
   return `hello ${name}`;
 }); // Kyoot<string, { ask: Op<string, string> }>
 
-const handled = program.pipe(Ask.handle((_question, resume) => resume("ada")));
+const handled = program.pipe(Ask.handle(() => "ada"));
 Kyoot.runSync(handled); // "hello ada"
 ```
 
@@ -53,7 +53,7 @@ const greet = (id: string) =>
 const users = new Map([["1", { name: "ada" }]]);
 
 greet("1").pipe(
-  FindUser.handle((id, resume) => resume(users.get(id))),
+  FindUser.handle((id) => users.get(id)),
   Log.print,
   Fail.run,
   Kyoot.runSync,
@@ -64,11 +64,12 @@ Running `greet` with any of those handlers missing is a type error. In tests, sw
 
 Each declared effect has:
 
-| Method               | Use                                                                            |
-| -------------------- | ------------------------------------------------------------------------------ |
-| `X.handle(f)`        | Answer the effect. `f` gets the payload and `resume`, and may perform effects. |
-| `X.handleWith(make)` | Same, with state created fresh for each run.                                   |
-| `X.intercept(f)`     | Observe, rewrite or deny the effect, then pass it on with `next`.              |
+| Method               | Use                                                                       |
+| -------------------- | ------------------------------------------------------------------------- |
+| `X.handle(f)`        | Answer the effect directly: return a value or a `Kyoot` program.          |
+| `X.handleWith(make)` | Same, with state created fresh for each run.                              |
+| `X.control(f)`       | Control-flow handler: gets `(payload, resume)` to abort or wrap the rest. |
+| `X.intercept(f)`     | Observe, rewrite or deny the effect, then pass it on with `next`.         |
 
 ## Running a program
 

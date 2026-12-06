@@ -82,12 +82,12 @@ export const live = () => {
     Async.fromPromise(() => new Promise<A>((resolve) => setTimeout(() => resolve(f()), 1)));
   const handle = <A, S extends Row>(k: Kyoot<A, S>) =>
     k.pipe(
-      Db.get.handle((key, resume) => io(() => db.get(key) ?? 0).flatMap(resume)),
-      Db.set.handle(({ key, value }, resume) => io(() => void db.set(key, value)).flatMap(resume)),
-      Db.cas.handle(({ key, expected, value }, resume) =>
-        io(() => db.get(key) === expected && (db.set(key, value), true)).flatMap(resume),
+      Db.get.handle((key) => io(() => db.get(key) ?? 0)),
+      Db.set.handle(({ key, value }) => io(() => void db.set(key, value))),
+      Db.cas.handle(({ key, expected, value }) =>
+        io(() => db.get(key) === expected && (db.set(key, value), true)),
       ),
-      Charge.handle(({ fan }, resume) => io(() => void charged.push(fan)).flatMap(resume)),
+      Charge.handle(({ fan }) => io(() => void charged.push(fan))),
     );
   return { charged, handlers: Async.provide(handle) };
 };

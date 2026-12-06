@@ -24,7 +24,7 @@ const paying = (cart: readonly string[]) =>
     return `paid for ${cart.join(", ")}`;
   });
 
-const cancellable = Recv.handle((_, resume) =>
+const cancellable = Recv.control((_, resume) =>
   recv.flatMap((event) => (event.type === "cancel" ? Kyoot.succeed("cancelled") : resume(event))),
 );
 

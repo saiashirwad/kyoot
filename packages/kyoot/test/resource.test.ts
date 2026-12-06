@@ -218,7 +218,7 @@ test("a handler that performs an op and then does not resume releases after its 
     return "never";
   }).pipe(
     Resource.run,
-    Stop.handle((why) => Kyoot.sync(() => (events.push(`stopped: ${why}`), "stopped"))),
+    Stop.control((why) => Kyoot.sync(() => (events.push(`stopped: ${why}`), "stopped"))),
     Kyoot.runSync,
   );
   assert.equal(r, "stopped");
@@ -238,7 +238,7 @@ test("a handler that resumes does not release early", () => {
     return n;
   }).pipe(
     Resource.run,
-    Ask.handle((_, resume) => Kyoot.sync(() => events.push("asked")).flatMap(() => resume(7))),
+    Ask.handle(() => Kyoot.sync(() => events.push("asked")).map(() => 7)),
     Kyoot.runSync,
   );
   assert.equal(r, 7);
@@ -257,7 +257,7 @@ test("a handler that claims a resume token and discards it still releases", () =
     return "never";
   }).pipe(
     Resource.run,
-    Ask.handle((_, resume) => (resume(42), Kyoot.succeed("discarded"))),
+    Ask.control((_, resume) => (resume(42), Kyoot.succeed("discarded"))),
     Kyoot.runSync,
   );
   assert.equal(r, "discarded");
@@ -276,7 +276,7 @@ test("a handler that claims a resume.with token and discards it still releases",
     return "never";
   }).pipe(
     Resource.run,
-    Ask.handle((_, resume) => (resume.with(Kyoot.succeed(42)), Kyoot.succeed("discarded"))),
+    Ask.control((_, resume) => (resume.with(Kyoot.succeed(42)), Kyoot.succeed("discarded"))),
     Kyoot.runSync,
   );
   assert.equal(r, "discarded");
@@ -301,7 +301,7 @@ test("a discarded resume token releases nested captured resources, innermost fir
     return "never";
   }).pipe(
     Resource.run,
-    Ask.handle((_, resume) => (resume(42), Kyoot.succeed("discarded nested"))),
+    Ask.control((_, resume) => (resume(42), Kyoot.succeed("discarded nested"))),
     Kyoot.runSync,
   );
   assert.equal(r, "discarded nested");
@@ -320,7 +320,7 @@ test("a discarded resume token releases a captured resource whose finalizer is a
     return "never";
   }).pipe(
     Resource.run,
-    Ask.handle((_, resume) => (resume(42), Kyoot.succeed("discarded"))),
+    Ask.control((_, resume) => (resume(42), Kyoot.succeed("discarded"))),
     runPromise,
   );
   assert.equal(r, "discarded");
@@ -340,7 +340,7 @@ test("a resume token returned later in the handler's program still resumes", () 
     return n;
   }).pipe(
     Resource.run,
-    Ask.handle((_, resume) => {
+    Ask.control((_, resume) => {
       const token = resume(7);
       return Kyoot.sync(() => events.push("asked")).flatMap(() => token);
     }),

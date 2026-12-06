@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { catchDefect, makeHandler, makeOp, op, succeed } from "../src/core.ts";
-import { answerAll, effect, handleAll, Kyoot } from "../src/index.ts";
+import { effect, handleAll, Kyoot } from "../src/index.ts";
 import * as Emit from "../src/effects/emit.ts";
 import * as Env from "../src/effects/env.ts";
 import * as Fail from "../src/effects/fail.ts";
@@ -117,7 +117,7 @@ test("a continuation dropped by its handler cannot be resumed later", () => {
   const k = Kyoot.gen(function* () {
     return yield* Ask("n");
   }).pipe(
-    Ask.handle((_p, resume) => {
+    Ask.control((_p, resume) => {
       saved = resume;
       return Kyoot.succeed("dropped");
     }),
@@ -135,7 +135,7 @@ test("a resume token discarded by its handler cannot be run later", () => {
   const k = Kyoot.gen(function* () {
     return yield* Ask("n");
   }).pipe(
-    Ask.handle((_p, resume) => {
+    Ask.control((_p, resume) => {
       token = resume(1) as Kyoot<never>;
       return Kyoot.succeed("discarded");
     }),
@@ -166,7 +166,7 @@ test("a resume saved from one operation cannot answer a later operation", () => 
   const k = Kyoot.gen(function* () {
     return [yield* Ask("first"), yield* Ask("second")];
   }).pipe(
-    Ask.handle((_p, resume) => {
+    Ask.control((_p, resume) => {
       if (++calls === 1) {
         saved = resume;
         return resume(1);
@@ -184,7 +184,7 @@ test("a resume.with saved from one operation cannot answer a later operation", (
   const k = Kyoot.gen(function* () {
     return [yield* Ask("first"), yield* Ask("second")];
   }).pipe(
-    Ask.handle((_p, resume) => {
+    Ask.control((_p, resume) => {
       if (++calls === 1) {
         saved = resume;
         return resume(1);
@@ -202,7 +202,7 @@ test("a resume token saved from one operation cannot answer a later operation", 
   const k = Kyoot.gen(function* () {
     return [yield* Ask("first"), yield* Ask("second")];
   }).pipe(
-    Ask.handle((_p, resume) => {
+    Ask.control((_p, resume) => {
       if (++calls === 1) {
         token = resume(1);
         return token;
@@ -220,7 +220,7 @@ test("a resume.with token saved from one operation cannot answer a later operati
   const k = Kyoot.gen(function* () {
     return [yield* Ask("first"), yield* Ask("second")];
   }).pipe(
-    Ask.handle((_p, resume) => {
+    Ask.control((_p, resume) => {
       if (++calls === 1) {
         token = resume.with(Kyoot.succeed(1));
         return token;
@@ -236,7 +236,7 @@ test("a continuation held past its op still answers that op", () => {
   let calls = 0;
   const k = Kyoot.gen(function* () {
     return [yield* Ask("a"), yield* Ask("b")];
-  }).pipe(Ask.handle((_p, resume) => Kyoot.succeed(++calls).flatMap((n) => resume(n))));
+  }).pipe(Ask.control((_p, resume) => Kyoot.succeed(++calls).flatMap((n) => resume(n))));
   assert.deepEqual(Kyoot.runSync(k), [1, 2]);
 });
 
@@ -285,7 +285,7 @@ test("a throw inside onOp is a defect raised where the handler is installed", ()
 test("resume.with continues the program at the op, where its own handlers see it", () => {
   const Fetch = effect<string, string, { fail: Op<string, never> }>()("fetch");
   const program = Fetch("a").pipe(Fail.catchAll((e: string) => Kyoot.succeed(`caught ${e}`)));
-  const failing = Fetch.handle((url, resume) => resume.with(Fail.fail(`no ${url}`)));
+  const failing = Fetch.handle((url) => Fail.fail(`no ${url}`));
   assert.equal(Kyoot.runSync(program.pipe(failing)), "caught no a");
 });
 
@@ -294,7 +294,7 @@ test("intercept answers some ops and performs the rest for the handler outside",
   const cache = Fetch.intercept((url, next) =>
     url === "hot" ? Kyoot.succeed("cached") : next(url),
   );
-  const live = Fetch.handle((url, resume) => resume(`fetched ${url}`));
+  const live = Fetch.handle((url) => `fetched ${url}`);
   const program = Kyoot.gen(function* () {
     return [yield* Fetch("hot"), yield* Fetch("cold")];
   });
@@ -309,7 +309,7 @@ test("stacked intercepts each see the op once, innermost first", () => {
     tag("inner"),
     tag("middle"),
     tag("outer"),
-    Ask.handle((q, resume) => resume(q)),
+    Ask.handle((q) => q),
   );
   assert.equal(Kyoot.runSync(k), "q>inner>middle>outer");
   assert.deepEqual(seen, ["inner", "middle", "outer"]);
@@ -330,7 +330,7 @@ test("an intercept keeps its state in a closure made per run", () => {
       );
     });
   let calls = 0;
-  const live = Fetch.handle((url, resume) => resume(`${url}#${++calls}`));
+  const live = Fetch.handle((url) => `${url}#${++calls}`);
   const program = Kyoot.gen(function* () {
     return [yield* Fetch("a"), yield* Fetch("a"), yield* Fetch("b")];
   });
@@ -458,7 +458,7 @@ test("resume.with computes the answer at the op, so a throw lands where the op w
       return -1;
     }
   });
-  const parse = Parse.handle((s, resume) =>
+  const parse = Parse.control((s, resume) =>
     resume.with(
       Kyoot.succeed(s).map((s) => {
         const n = Number(s);
@@ -475,28 +475,18 @@ test("resume.with computes the answer at the op, so a throw lands where the op w
 test("handleAll handles a group of effects over shared state", () => {
   const Get = effect<void, number>()("g");
   const Put = effect<number, void>()("p");
-  const run = (answered: boolean) => {
-    let total = 0;
-    const handlers = { get: () => total, put: (n: number) => void (total += n) };
-    const program = Kyoot.gen(function* () {
-      yield* Put(2);
-      yield* Put(3);
-      return yield* Get(undefined);
-    });
-    return Kyoot.runSync(
+  let total = 0;
+  const program = Kyoot.gen(function* () {
+    yield* Put(2);
+    yield* Put(3);
+    return yield* Get(undefined);
+  });
+  assert.equal(
+    Kyoot.runSync(
       program.pipe(
-        answered
-          ? answerAll({ get: Get, put: Put }, handlers)
-          : handleAll(
-              { get: Get, put: Put },
-              {
-                get: (_, resume) => resume(handlers.get()),
-                put: (n, resume) => resume(handlers.put(n)),
-              },
-            ),
+        handleAll({ get: Get, put: Put }, { get: () => total, put: (n) => void (total += n) }),
       ),
-    );
-  };
-  assert.equal(run(true), 5);
-  assert.equal(run(false), 5);
+    ),
+    5,
+  );
 });

@@ -77,8 +77,7 @@ Sim.run(Clock.sleep(1), { seed: 1 });
 // Handlers don't cross a fork. The forked effect stays in the row as "fork/<key>" after a plain
 // handler removes "<key>", so runPromise rejects it (and names the effect); Async.provide, the
 // world, and handling inside the child are the ways out.
-const answerDb = <A, S extends Row>(k: Kyoot<A, S>) =>
-  k.pipe(Get.handle((key, resume) => resume(key.length)));
+const answerDb = <A, S extends Row>(k: Kyoot<A, S>) => k.pipe(Get.handle((key) => key.length));
 const forkedDb = Async.fork(Get("k"));
 const plainHandled = forkedDb.pipe(answerDb);
 type _plainKeys = Expect<Equal<keyof RowsOf<typeof plainHandled>, "fiber/fork" | "fork/io/db.get">>;

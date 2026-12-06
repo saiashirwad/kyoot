@@ -1,4 +1,4 @@
-import { answerAll, effect, gen, type Intercept } from "../core.ts";
+import { effect, gen, handleAll, type Intercept } from "../core.ts";
 import type { Kyoot } from "../model.ts";
 import type { MergeAll, Op, Row } from "../types.ts";
 
@@ -40,7 +40,7 @@ export const tag =
       run: (initial) => (k) =>
         gen(function* () {
           let value = initial;
-          const a = yield* answerAll(
+          const a = yield* handleAll(
             { get, set, update },
             {
               get: () => value,
@@ -51,8 +51,8 @@ export const tag =
                 value = f(value);
               },
             },
-          )(k);
+          )(k as never);
           return [a, value] as const;
-        }),
+        }) as never,
     };
   };

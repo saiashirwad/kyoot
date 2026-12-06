@@ -1,42 +1,56 @@
 import { Kyoot } from "kyoot";
-import type { Kyoot as K } from "kyoot";
-import { loop, type Options as Loop, type Requires } from "./loop.ts";
+import * as Var from "kyoot/var";
+import { loop, type Options as Loop } from "./loop.ts";
 import type { Message } from "./model.ts";
 import type { Schema } from "./schema.ts";
 import type { Tool } from "./tool.ts";
 
 export interface Options<T extends Tool = never> extends Loop<T> {
   readonly prompt?: string;
+  readonly messages?: readonly Message[];
 }
 
-export interface Chat<T extends Tool = never> {
-  readonly messages: Message[];
-  ask(input: string): K<string, Requires<T>>;
-  gen<A>(schema: Schema<A>, input: string): K<A, Requires<T>>;
-}
+const seed = (options?: Options<any>): readonly Message[] => [
+  ...(options?.prompt ? [{ role: "system" as const, content: options.prompt }] : []),
+  ...(options?.messages ?? []),
+];
 
-export const chat = <T extends Tool = never>(options: Options<T> = {}): Chat<T> => {
-  const messages: Message[] = [];
-  const system: Message[] = options.prompt ? [{ role: "system", content: options.prompt }] : [];
-  const turn = <A>(input: string, schema?: Schema<A>) =>
-    Kyoot.gen(function* () {
-      messages.push({ role: "user", content: input });
-      const [value, added] = yield* loop([...system, ...messages], options, schema);
-      messages.push(...added);
-      return value;
-    });
-  return {
-    messages,
-    ask: (input) => turn<string>(input) as never,
-    gen: (schema, input) => turn(input, schema) as never,
-  };
-};
-
-export const ask = <T extends Tool = never>(input: string, options?: Options<T>) =>
-  chat(options).ask(input);
+export const ask = <T extends Tool = never>(input: string, options: Options<T> = {}) =>
+  loop<string, T>([...seed(options), { role: "user", content: input }], options).map(
+    ([value]) => value,
+  );
 
 export const gen = <A, T extends Tool = never>(
   schema: Schema<A>,
   input: string,
-  options?: Options<T>,
-) => chat(options).gen(schema, input);
+  options: Options<T> = {},
+) =>
+  loop<A, T>([...seed(options), { role: "user", content: input }], options, schema).map(
+    ([value]) => value,
+  );
+
+export const thread = <const Id extends string, T extends Tool = never>(
+  id: Id,
+  options: Options<T> = {},
+) => {
+  const history = Var.tag<readonly Message[]>()(`ai/thread/${id}` as const);
+  const system: readonly Message[] = options.prompt
+    ? [{ role: "system", content: options.prompt }]
+    : [];
+
+  const turn = <A>(input: string, schema?: Schema<A>) =>
+    Kyoot.gen(function* () {
+      const prev = yield* history.get();
+      const user: Message = { role: "user", content: input };
+      const [value, added] = yield* loop<A, T>([...system, ...prev, user], options, schema);
+      yield* history.set([...prev, user, ...added]);
+      return value;
+    });
+
+  return {
+    messages: history.get,
+    ask: (input: string) => turn<string>(input),
+    gen: <A>(schema: Schema<A>, input: string) => turn<A>(input, schema),
+    run: (initial: readonly Message[] = options.messages ?? []) => history.run(initial),
+  };
+};

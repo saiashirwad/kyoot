@@ -93,31 +93,39 @@ test("ask: gives up with TooManyRounds", () => {
   assert.ok(!r.ok && r.cause._tag === "Fail" && r.cause.error instanceof TooManyRounds);
 });
 
-test("instances keep history; agents compose as tools with their own model", () => {
-  const critic = AI.chat({ prompt: "You critique." });
+test("threads keep scoped history; agents compose as tools and are replayable", () => {
+  const critic = AI.thread("critic", { prompt: "You critique." });
   const consult = Tool("critic", "ask the critic", z.object({ draft: z.string() }), ({ draft }) =>
     critic.ask(draft).pipe(scripted([say("too long")])),
   );
-  const writer = AI.chat({ tools: [consult] });
+  const writer = AI.thread("writer", { tools: [consult] });
   const seen: Request[] = [];
-  const [answer, usage] = Kyoot.runSync(
-    Kyoot.gen(function* () {
-      yield* writer.ask("write a haiku");
-      return yield* writer.ask("shorter");
-    }).pipe(
-      Mode.usage,
-      scripted(
-        [call("critic", { draft: "roses are red" }), say("ok", { input: 3, output: 1 })],
-        seen,
-      ),
-      Events.discard,
-      Fail.orThrow,
+  const program = Kyoot.gen(function* () {
+    yield* writer.ask("write a haiku");
+    return yield* writer.ask("shorter");
+  }).pipe(
+    Mode.usage,
+    writer.run(),
+    critic.run(),
+    scripted(
+      [call("critic", { draft: "roses are red" }), say("ok", { input: 3, output: 1 })],
+      seen,
     ),
+    Events.discard,
+    Fail.orThrow,
   );
+  const [[[answer, usage], writerMessages], criticMessages] = Kyoot.runSync(program);
   assert.equal(answer, "ok");
   assert.deepEqual(usage, { input: 6, output: 2 });
-  assert.equal(critic.messages.length, 2);
+  assert.equal(criticMessages.length, 2);
+  assert.equal(writerMessages.length, 6);
   assert.equal(seen.at(-1)!.messages.length, 5);
+
+  // Re-running the same program starts with fresh history
+  const [[[, usage2], writerMessages2], criticMessages2] = Kyoot.runSync(program);
+  assert.deepEqual(usage2, { input: 6, output: 2 });
+  assert.equal(criticMessages2.length, 2);
+  assert.equal(writerMessages2.length, 6);
 });
 
 test("modes: system prompts and config layer around the model", () => {

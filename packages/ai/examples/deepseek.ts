@@ -14,8 +14,8 @@ const motions = [
   "Remote work beats the office",
 ];
 
-const debater = (name: string, stance: string) =>
-  AI.chat({
+const debater = <const Id extends string>(name: Id, stance: string) =>
+  AI.thread(name, {
     prompt: `You are ${name}, debating ${stance} the motion. Two punchy sentences per turn. Rebut your opponent and never concede.`,
   });
 
@@ -31,9 +31,12 @@ const judge = (transcript: string) =>
 
 const Score = Var.tag<Record<"Ada" | "Linus", number>>()("score");
 
+const Ada = debater("Ada", "for");
+const Linus = debater("Linus", "against");
+
 const speakers = [
-  ["Ada", debater("Ada", "for"), "deepseek-chat"],
-  ["Linus", debater("Linus", "against"), "deepseek-chat"],
+  ["Ada", (cue: string) => Ada.ask(cue).pipe(Deepseek({ model: "deepseek-chat" }))],
+  ["Linus", (cue: string) => Linus.ask(cue).pipe(Deepseek({ model: "deepseek-chat" }))],
 ] as const;
 
 const debate = Kyoot.gen(function* () {
@@ -42,9 +45,9 @@ const debate = Kyoot.gen(function* () {
   let transcript = "";
   let cue = `The motion: "${motion}". Make your opening statement.`;
   for (let round = 1; round <= 2; round++) {
-    for (const [name, speaker, model] of speakers) {
+    for (const [name, speak] of speakers) {
       yield* Log.info(`\n${name}:`);
-      const speech = yield* speaker.ask(cue).pipe(Deepseek({ model }));
+      const speech = yield* speak(cue);
       transcript += `${name}: ${speech}\n`;
       cue = `Your opponent said: "${speech}". Respond.`;
     }
@@ -57,13 +60,16 @@ const debate = Kyoot.gen(function* () {
   }
 });
 
-const [, score] = await debate.pipe(
-  Score.run({ Ada: 0, Linus: 0 }),
-  Events.print,
-  Log.print,
-  Random.live,
-  Fail.orThrow,
-  runPromise,
+const [[[, score]]] = await runPromise(
+  debate.pipe(
+    Score.run({ Ada: 0, Linus: 0 }),
+    Ada.run(),
+    Linus.run(),
+    Events.print,
+    Log.print,
+    Random.live,
+    Fail.orThrow,
+  ),
 );
 
 console.log("\nFinal score:", score);

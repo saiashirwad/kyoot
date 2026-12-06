@@ -14,7 +14,7 @@ const Lookup = effect<string, number>()("users/lookup");
 const program = Kyoot.gen(function* () {
   const slow = yield* Async.fork(Lookup("slow"), { name: "slow" });
   const fast = yield* Async.timeout(1_000, Lookup("fast")).pipe(Fail.run);
-  yield* Async.sleep(5);
+  yield* Clock.sleep(5);
   const late = yield* Async.timeout(1, Async.join(slow)).pipe(Fail.run);
   return [fast.ok && fast.value, !late.ok && late.cause._tag === "Fail" && late.cause.error._tag];
 });
@@ -94,7 +94,7 @@ test("live: clock/now, random and yield are answered by the driver", async () =>
   const [now, x] = await runPromise(
     Kyoot.gen(function* () {
       yield* Async.yieldNow;
-      return [yield* Async.now, yield* Random.next()];
+      return [yield* Clock.now, yield* Random.next()];
     }),
   );
   assert.ok(now >= t0 && now <= Date.now());
@@ -120,11 +120,11 @@ test("live: interrupt waits for the target's finalizers, which may sleep", async
     Kyoot.gen(function* () {
       const f = yield* Async.fork(
         ensuring(
-          Async.sleep(60_000),
-          Async.sleep(5).map(() => events.push("cleaned")),
+          Clock.sleep(60_000),
+          Clock.sleep(5).map(() => events.push("cleaned")),
         ),
       );
-      yield* Async.sleep(1);
+      yield* Clock.sleep(1);
       yield* Async.interrupt(f);
       events.push("interrupted");
       return yield* Async.wait(f);
@@ -137,7 +137,7 @@ test("live: interrupt waits for the target's finalizers, which may sleep", async
 test("live: Clock.virtual still makes sleeps instant inside a subtree", async () => {
   assert.deepEqual(
     await runPromise(
-      Async.sleep(60_000)
+      Clock.sleep(60_000)
         .pipe(Clock.virtual)
         .map(([, t]) => t),
     ),

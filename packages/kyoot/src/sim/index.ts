@@ -1,30 +1,5 @@
-// Deterministic simulation: the concurrency effects of kyoot/async, run by a seeded scheduler.
+// Deterministic simulation: runs concurrency effects from kyoot/async on a seeded scheduler.
 // import * as Sim from "kyoot/sim"
-// The effects are re-exported here so a test can read Sim.fork / Sim.sleep; they are the same
-// functions as Async.fork / Async.sleep, and the same program runs under runPromise.
-export {
-  all,
-  fork,
-  fromExit,
-  interrupt,
-  join,
-  now,
-  provide,
-  race,
-  sleep,
-  timeout,
-  Timeout,
-  wait,
-  yieldNow,
-} from "../async/effects.ts";
-export type {
-  ConcurrencyKey,
-  ConcurrencyRow,
-  Exit,
-  Fiber,
-  ForkRequest,
-  Interrupted,
-} from "../async/effects.ts";
 export { bounded, pct, random, replay } from "./strategy.ts";
 export type { Chooser, Strategy } from "./strategy.ts";
 export { delay, Delayed, fail, Failed, format, run, showExit, showTime } from "./scheduler.ts";

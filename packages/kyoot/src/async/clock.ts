@@ -1,4 +1,4 @@
-import { answering, effect, gen } from "../core.ts";
+import { answering, effect, gen, interceptAll, type Interceptors } from "../core.ts";
 import type { Kyoot } from "../model.ts";
 import type { MergeAll, Op, Row } from "../types.ts";
 import { fromPromise, type AsyncRow } from "./promise.ts";
@@ -7,6 +7,9 @@ import { fromPromise, type AsyncRow } from "./promise.ts";
 // Sim.run with virtual time, so most programs need no clock handler at all. The handlers below
 // replace the driver's answer for one subtree.
 const sleeping = effect<number, void>()("clock/sleep");
+const nowing = effect<void, number>()("clock/now");
+
+const ops = { sleep: sleeping, now: nowing };
 
 export { now, sleep } from "./effects.ts";
 
@@ -16,11 +19,8 @@ type ClockKey = keyof ClockRow;
 
 type Handled<A, S extends Row, R extends Row = {}> = Kyoot<A, MergeAll<Omit<S, ClockKey> | R>>;
 
-export const handle = sleeping.handle;
-
-export const handleWith = sleeping.handleWith;
-
-export const intercept = sleeping.intercept;
+export const intercept = <H extends Interceptors<typeof ops>>(interceptors: H) =>
+  interceptAll(ops, interceptors);
 
 // Sleeps finish at once and add up; answers [value, elapsed].
 export const virtual = <A, S extends Row & Partial<ClockRow>>(
@@ -38,31 +38,11 @@ export const virtual = <A, S extends Row & Partial<ClockRow>>(
     return [a, now] as const;
   }) as never;
 
-const realSleep = (ms: number, signal: AbortSignal) =>
-  new Promise<void>((resolve) => {
-    const onAbort = () => clearTimeout(t);
-    const t = setTimeout(() => {
-      signal.removeEventListener("abort", onAbort);
-      resolve();
-    }, ms);
-    signal.addEventListener("abort", onAbort, { once: true });
-  });
-
-// Real time through promise interop. runPromise already sleeps for real; use this to put real time
-// back inside a subtree whose clock an outer handler would otherwise answer.
-export const live = <A, S extends Row & Partial<ClockRow>>(
-  k: Kyoot<A, S>,
-): Handled<A, S, AsyncRow> =>
-  k.pipe(
-    sleeping.handle((ms, resume) =>
-      resume.with(fromPromise((signal) => realSleep(ms, signal)) as never),
-    ),
-    answering("clock/now", () => Date.now()),
-  ) as never;
-
 export interface ManualClock {
   readonly now: number;
-  readonly handler: typeof live;
+  readonly handler: <A, S extends Row & Partial<ClockRow>>(
+    k: Kyoot<A, S>,
+  ) => Handled<A, S, AsyncRow>;
   advance(ms: number): Promise<void>;
 }
 

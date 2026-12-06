@@ -21,21 +21,21 @@ test("Clock.virtual: time is per run, not shared", () => {
   assert.deepEqual(Kyoot.runSync(prog.pipe(Clock.virtual)), ["x", 1_000]);
 });
 
-test("Clock.live: sleeps for real time under runPromise", async () => {
+test("runPromise answers Clock.sleep with real time", async () => {
   const t0 = Date.now();
-  assert.equal(await runPromise(boilEgg(5).pipe(Clock.live)), "egg ready");
+  assert.equal(await runPromise(boilEgg(5)), "egg ready");
   assert.ok(Date.now() - t0 >= 30 && Date.now() - t0 < 1_000);
 });
 
-test("a nearer virtual clock wins over an outer live one", async () => {
-  const r = await runPromise(boilEgg(10_000).pipe(Clock.virtual, Clock.live));
+test("a nearer virtual clock wins over runPromise's real clock", async () => {
+  const r = await runPromise(boilEgg(10_000).pipe(Clock.virtual));
   assert.deepEqual(r, ["egg ready", 70_000]);
 });
 
-test("a forked fiber installs its own clock, and interrupt cancels its sleep", async () => {
+test("interrupt cancels a forked fiber's sleep", async () => {
   const r = await runPromise(
     Kyoot.gen(function* () {
-      const fiber = yield* Async.fork(Clock.sleep(10_000).pipe(Clock.live));
+      const fiber = yield* Async.fork(Clock.sleep(10_000));
       yield* Async.interrupt(fiber);
       return yield* Async.wait(fiber);
     }),
@@ -105,7 +105,7 @@ test("timeout with Clock.manual: the fast path wins", async () => {
 test("timeout's sleep goes through the provided clock, so intercepts see it", async () => {
   const seen: number[] = [];
   const clock = Clock.manual();
-  const spy = Clock.intercept((ms, next) => (seen.push(ms), next(ms)));
+  const spy = Clock.intercept({ sleep: (ms, next) => (seen.push(ms), next(ms)) });
   const p = runPromise(
     Async.timeout(40, nap(10_000), { provide: (k) => k.pipe(spy, clock.handler) }).pipe(Fail.run),
   );

@@ -9,7 +9,7 @@ import * as Random from "../src/effects/random.ts";
 import * as Resource from "../src/effects/resource.ts";
 import * as Var from "../src/effects/var.ts";
 import { Async, Clock, InterruptedError, runPromise } from "../src/async/index.ts";
-const nap = (ms: number) => Clock.sleep(ms).pipe(Clock.live);
+const nap = (ms: number) => Clock.sleep(ms);
 
 const deferred = <A>() => {
   let resolve = (_value: A | PromiseLike<A>): void => {};

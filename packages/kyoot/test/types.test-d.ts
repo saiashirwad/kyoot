@@ -37,9 +37,8 @@ type _mixedValue = Expect<Equal<typeof mixed extends KyootT<infer A, any> ? A : 
 
 // @ts-expect-error runSync rejects clock rows
 Kyoot.runSync(Clock.sleep(1));
-// runPromise answers clock/sleep itself; Clock.live turns it into promise interop.
+// runPromise answers clock/sleep itself.
 const sleptLive: Promise<void> = runPromise(Clock.sleep(1));
-const slept: Promise<void> = runPromise(Clock.sleep(1).pipe(Clock.live));
 
 // @ts-expect-error runSync names every unhandled key: Unhandled<"fail" | "async" | "clock/sleep" | "sync">
 Kyoot.runSync(mixed);
@@ -57,11 +56,9 @@ const fp = Async.fromPromise((signal) => fetch("https://example.com", { signal }
 type _fpKeys = Expect<Equal<keyof RowsOf<typeof fp>, "async">>;
 type _fpValue = Expect<Equal<typeof fp extends KyootT<infer A, any> ? A : never, Response>>;
 
-const timed = Async.timeout(100, Clock.sleep(1).pipe(Clock.live));
+const timed = Async.timeout(100, Clock.sleep(1));
 type Spawning = "fiber/fork" | "fiber/join" | "fiber/interrupt";
-type _timedKeys = Expect<
-  Equal<keyof RowsOf<typeof timed>, Spawning | "clock/sleep" | "async" | "fail">
->;
+type _timedKeys = Expect<Equal<keyof RowsOf<typeof timed>, Spawning | "clock/sleep" | "fail">>;
 type _timedFail = Expect<Equal<Payload<RowsOf<typeof timed>, "fail">, Async.Timeout>>;
 
 const testClock = Clock.manual();
@@ -238,9 +235,9 @@ type _providedNeedyKeys = Expect<
   Equal<keyof RowsOf<typeof providedNeedy>, "fiber/fork" | "clock/sleep">
 >;
 
-const ready = needsGreeter.pipe(Greeter.provide({ greet: (n) => n }), Clock.live);
+const ready = needsGreeter.pipe(Greeter.provide({ greet: (n) => n }));
 const forkedReady = Async.fork(ready);
-type _forkReadyKeys = Expect<Equal<keyof RowsOf<typeof forkedReady>, "fiber/fork" | "async">>;
+type _forkReadyKeys = Expect<Equal<keyof RowsOf<typeof forkedReady>, "fiber/fork" | "clock/sleep">>;
 declare const needy: ValueOf<typeof forkedReady>;
 const needyJoin = Async.join(needy);
 type _joinKeys = Expect<
@@ -263,10 +260,10 @@ const joined = Kyoot.gen(function* () {
 const j1: Promise<Fail.Result<FetchFailed, number>> = runPromise(joined);
 
 const raced = Async.race(ready, Fail.fail("other" as const));
-type _raceKeys = Expect<Equal<keyof RowsOf<typeof raced>, Spawning | "async" | "fail">>;
+type _raceKeys = Expect<Equal<keyof RowsOf<typeof raced>, Spawning | "clock/sleep" | "fail">>;
 type _raceFail = Expect<Equal<RowsOf<typeof raced>["fail"], Op<FetchFailed | "other", never>>>;
 const allOf = Async.all([ready, ready]);
-type _allKeys = Expect<Equal<keyof RowsOf<typeof allOf>, Spawning | "async" | "fail">>;
+type _allKeys = Expect<Equal<keyof RowsOf<typeof allOf>, Spawning | "clock/sleep" | "fail">>;
 type _allValue = Expect<Equal<ValueOf<typeof allOf>, number[]>>;
 const none = Async.all([]);
 type _noneKeys = Expect<Equal<keyof RowsOf<typeof none>, Spawning>>;

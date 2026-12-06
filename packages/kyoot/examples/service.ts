@@ -57,7 +57,6 @@ const program = agent("why is the sky blue?").pipe(
   Emit.forEach((token: string) => process.stdout.write(`${token} `)),
   Log.print,
   Fail.run,
-  Clock.live,
 );
 
 const answer = await Async.timeout(5_000, program).pipe(Fail.orThrow, runPromise);

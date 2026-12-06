@@ -340,7 +340,7 @@ test("an intercept keeps its state in a closure made per run", () => {
 });
 
 test("Clock, Log, and Random intercept: scale time, redact, fix the dice", () => {
-  const fast = Clock.intercept((ms, next) => next(ms / 10));
+  const fast = Clock.intercept({ sleep: (ms, next) => next(ms / 10) });
   const redact = Log.intercept((e, next) =>
     next({ ...e, message: e.message.replace(/\d{4}/g, "****") }),
   );
@@ -364,9 +364,9 @@ test("Clock, Log, and Random intercept: scale time, redact, fix the dice", () =>
 });
 
 test("Clock.intercept caps real sleeps under runPromise", async () => {
-  const capped = Clock.intercept((ms, next) => next(Math.min(ms, 1)));
+  const capped = Clock.intercept({ sleep: (ms, next) => next(Math.min(ms, 1)) });
   const start = Date.now();
-  await runPromise(Clock.sleep(10_000).pipe(capped, Clock.live));
+  await runPromise(Clock.sleep(10_000).pipe(capped));
   assert.ok(Date.now() - start < 1000);
 });
 

@@ -62,7 +62,7 @@ test("Resource: release runs on defect", () => {
   assert.deepEqual(events, ["release"]);
 });
 
-const nap = (ms: number) => Clock.sleep(ms).pipe(Clock.live);
+const nap = (ms: number) => Clock.sleep(ms);
 
 const slowClose = (events: string[], name: string) =>
   Resource.acquire(
@@ -464,21 +464,21 @@ test("Resource under Sim.run: a resource opened through a world effect is releas
 
 test("Resource under Sim.run: interrupting during open registers nothing", () => {
   const program = Kyoot.gen(function* () {
-    const child = yield* Sim.fork(
+    const child = yield* Async.fork(
       Kyoot.gen(function* () {
         yield* Resource.acquire(
           Note("open a").map(() => "a"),
           () => Note("close a"),
         );
         yield* Resource.acquire(
-          Sim.sleep(60_000).map(() => "b"),
+          Clock.sleep(60_000).map(() => "b"),
           () => Note("close b"),
         );
       }).pipe(Resource.run),
     );
-    yield* Sim.sleep(1_000);
-    yield* Sim.interrupt(child);
-    return yield* Sim.wait(child);
+    yield* Clock.sleep(1_000);
+    yield* Async.interrupt(child);
+    return yield* Async.wait(child);
   });
   const r = Sim.run(program, { seed: 2, world: notes });
   assert.deepEqual(r.world.seen, ["open a", "close a"]);

@@ -153,17 +153,17 @@ if (!step.done && step.key === "ui/ask") {
 
 ## Built-in effects
 
-| Import           | Provides                                                      | Handlers                                    |
-| ---------------- | ------------------------------------------------------------- | ------------------------------------------- |
-| `kyoot/fail`     | `fail`, `catchAll`, `catchTag`, `mapError`                    | `run`, `orThrow`                            |
-| `kyoot/emit`     | `value`, a stream of values out of a program                  | `collect`, `forEach`, `discard`             |
-| `kyoot/env`      | `tag`, typed dependencies                                     | `provide`                                   |
-| `kyoot/var`      | `tag`, local state with `get`, `set`, `update`                | `run(initial)`                              |
-| `kyoot/log`      | `debug`, `info`, `warn`, `error`                              | `print`, `collect`, `discard`               |
-| `kyoot/random`   | `next`, `int`                                                 | `live`, `seeded(seed)`                      |
-| `kyoot/resource` | `acquire(open, close)`, released in reverse order on any exit | `run`                                       |
-| `kyoot/async`    | `Async`, `Clock`, `Retry`                                     | `runPromise`, `Clock.live`, `Clock.virtual` |
-| `kyoot/sim`      | The `Async` effects, on a seeded scheduler                    | `Sim.run`, `Sim.explore`                    |
+| Import           | Provides                                                      | Handlers                                      |
+| ---------------- | ------------------------------------------------------------- | --------------------------------------------- |
+| `kyoot/fail`     | `fail`, `catchAll`, `catchTag`, `mapError`                    | `run`, `orThrow`                              |
+| `kyoot/emit`     | `value`, a stream of values out of a program                  | `collect`, `forEach`, `discard`               |
+| `kyoot/env`      | `tag`, typed dependencies                                     | `provide`                                     |
+| `kyoot/var`      | `tag`, local state with `get`, `set`, `update`                | `run(initial)`                                |
+| `kyoot/log`      | `debug`, `info`, `warn`, `error`                              | `print`, `collect`, `discard`                 |
+| `kyoot/random`   | `next`, `int`                                                 | `live`, `seeded(seed)`                        |
+| `kyoot/resource` | `acquire(open, close)`, released in reverse order on any exit | `run`                                         |
+| `kyoot/async`    | `Async`, `Clock`, `Retry`                                     | `runPromise`, `Clock.virtual`, `Clock.manual` |
+| `kyoot/sim`      | The `Async` effects, on a seeded scheduler                    | `Sim.run`, `Sim.explore`                      |
 
 ## Concurrency
 

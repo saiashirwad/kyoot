@@ -17,7 +17,7 @@
  */
 import { effect, Kyoot, type Row } from "../../src/index.ts";
 import * as Fail from "../../src/effects/fail.ts";
-import { Async, runPromise } from "../../src/async/index.ts";
+import { Async, Clock, runPromise } from "../../src/async/index.ts";
 import * as Sim from "../../src/sim/index.ts";
 
 type ChargeRequest = { readonly order: string; readonly cents: number; readonly key?: string };
@@ -35,7 +35,7 @@ const pay = (order: string, cents: number, options: { readonly idempotent: boole
         Async.timeout(10_000, Gateway({ order, cents, key }), { name: "charge" }),
       );
       if (reply.ok && reply.value.status === 200) return `paid on attempt ${attempt}`;
-      yield* Async.sleep(Math.min(30_000 * 2 ** (attempt - 1), 3_600_000));
+      yield* Clock.sleep(Math.min(30_000 * 2 ** (attempt - 1), 3_600_000));
     }
     return yield* Fail.fail(new GaveUp());
   });

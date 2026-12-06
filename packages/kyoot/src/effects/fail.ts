@@ -5,6 +5,7 @@ import {
   makeIntercept,
   op,
   succeed,
+  type Body,
   type BodyRow,
   type BodyValue,
 } from "../core.ts";
@@ -19,7 +20,9 @@ export type FailRow<E> = [E] extends [never] ? {} : { fail: Op<E, never> };
 
 export const fail = <E>(e: E) => op<never>()("fail", e);
 
-export const intercept = <E = unknown>() => makeIntercept<"fail", E, never>("fail");
+export const intercept = <E = unknown, Ret extends Body<never> = Body<never>>(
+  f: (payload: E, next: (payload: E) => Kyoot<never, { fail: Op<E, never> }>) => Ret,
+) => makeIntercept<"fail", E, never>("fail")(f);
 
 type FailHandled<A, S extends Row, B, S2 extends Row> = Kyoot<
   A | B,

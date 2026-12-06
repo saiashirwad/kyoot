@@ -8,6 +8,7 @@ import {
   makeIntercept,
   op,
   unit,
+  type Body,
   type BodyRow,
 } from "../core.ts";
 import type { Kyoot } from "../model.ts";
@@ -27,8 +28,18 @@ export const acquire = <R, S extends Row, C>(
 ): Kyoot<R, MergeAll<S | { resource: Op<ResourceOp<S, BodyRow<C>>, unknown> }>> =>
   op<unknown>()("resource", { open, close: lift(close) }) as never;
 
-export const intercept = <O extends Row = {}, C extends Row = {}>() =>
-  makeIntercept<"resource", ResourceOp<O, C>, unknown>("resource");
+export const intercept = <
+  O extends Row = {},
+  C extends Row = {},
+  Ret extends Body<unknown> = Body<unknown>,
+>(
+  f: (
+    payload: ResourceOp<O, C>,
+    next: (
+      payload: ResourceOp<O, C>,
+    ) => Kyoot<unknown, { resource: Op<ResourceOp<O, C>, unknown> }>,
+  ) => Ret,
+) => makeIntercept<"resource", ResourceOp<O, C>, unknown>("resource")(f);
 
 const finalize = (finalizers: readonly Finalizer[]) =>
   gen(function* () {

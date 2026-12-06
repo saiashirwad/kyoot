@@ -25,9 +25,8 @@ type Equal<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
 const Calc = effect<{ expression: string }, number>()("calc");
 const calc = Tool("calc", "arithmetic", z.object({ expression: z.string() }), Calc);
 const emitting = Tool("emitting", "emits numbers", z.object({}), () => Emit.value(1));
-type _emittingRow = Expect<
-  Equal<Requires<typeof emitting>["emit"], Op<Events.Event | number, void>>
->;
+type _emittingRow = Expect<Equal<Requires<typeof emitting>["emit"], Op<number, void>>>;
+type _eventRow = Expect<Equal<Requires<typeof emitting>["ai/event"], Op<Events.Event, void>>>;
 const evaluate = Calc.handle(({ expression }) => (expression === "2+2" ? 4 : NaN));
 
 const call = (name: string, args: object): Completion => ({
@@ -55,7 +54,7 @@ test("ask: runs tool calls as effects and feeds results back", () => {
     AI.ask("what is 2+2?", { tools: [calc] }).pipe(
       scripted([call("calc", { expression: "2+2" }), say("it is 4")], seen),
       evaluate,
-      Emit.discard,
+      Events.discard,
       Fail.orThrow,
     ),
   );
@@ -73,7 +72,7 @@ test("gen: decodes the answer tool, sending bad arguments back", () => {
   const answer = Kyoot.runSync(
     AI.gen(Answer, "2+2?").pipe(
       scripted([call("answer", { value: "four" }), call("answer", { value: 4 })], seen),
-      Emit.discard,
+      Events.discard,
       Fail.orThrow,
     ),
   );
@@ -87,7 +86,7 @@ test("ask: gives up with TooManyRounds", () => {
     AI.ask("loop", { tools: [calc], rounds: 2 }).pipe(
       scripted([call("calc", { expression: "1" })]),
       evaluate,
-      Emit.discard,
+      Events.discard,
       Fail.run,
     ),
   );
@@ -111,7 +110,7 @@ test("instances keep history; agents compose as tools with their own model", () 
         [call("critic", { draft: "roses are red" }), say("ok", { input: 3, output: 1 })],
         seen,
       ),
-      Emit.discard,
+      Events.discard,
       Fail.orThrow,
     ),
   );
@@ -129,7 +128,7 @@ test("modes: system prompts and config layer around the model", () => {
       Mode.system("outer"),
       Mode.config({ temperature: 0 }),
       scripted([say("hey")], seen),
-      Emit.discard,
+      Events.discard,
       Fail.orThrow,
     ),
   );
@@ -147,12 +146,12 @@ test("events: text from the provider, calls and results from the loop", () => {
       Model.handleWith(() => {
         let i = 0;
         return () =>
-          Emit.value<Events.Event>({ type: "text", text: "hm" }).map(() =>
+          Events.emit({ type: "text", text: "hm" }).map(() =>
             i++ === 0 ? call("calc", { expression: "2+2" }) : say("4"),
           );
       }),
       evaluate,
-      Emit.forEach((e: Events.Event) => events.push(e)),
+      Events.forEach((e) => events.push(e)),
       Fail.orThrow,
     ),
   );
@@ -167,7 +166,7 @@ test("approval is an effect the tool performs", () => {
   const program = AI.ask("2+2?", { tools: [needsApproval(calc)] }).pipe(
     scripted([call("calc", { expression: "2+2" }), say("done")], seen),
     evaluate,
-    Emit.discard,
+    Events.discard,
     Fail.orThrow,
   );
   const result = (content: string) => ({ role: "tool", toolCallId: "1", content });
@@ -183,7 +182,7 @@ test("a tool's typed failure goes back to the model, not up the stack", () => {
   const answer = Kyoot.runSync(
     AI.ask("try", { tools: [flaky] }).pipe(
       scripted([call("flaky", {}), say("it failed")], seen),
-      Emit.discard,
+      Events.discard,
       Fail.orThrow,
     ),
   );
@@ -197,7 +196,7 @@ test("void tools produce string receipts", () => {
   Kyoot.runSync(
     AI.ask("go", { tools: [noop] }).pipe(
       scripted([call("noop", {}), say("done")], seen),
-      Emit.discard,
+      Events.discard,
       Fail.orThrow,
     ),
   );
@@ -212,7 +211,7 @@ test("structured output rejects a tool named answer before running it", () => {
       Kyoot.runSync(
         AI.gen(z.object({}), "go", { tools: [answer] }).pipe(
           scripted([call("answer", {})]),
-          Emit.discard,
+          Events.discard,
           Fail.orThrow,
         ),
       ),

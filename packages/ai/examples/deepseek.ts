@@ -1,5 +1,4 @@
 import { Kyoot } from "kyoot";
-import * as Emit from "kyoot/emit";
 import * as Fail from "kyoot/fail";
 import * as Log from "kyoot/log";
 import * as Random from "kyoot/random";
@@ -28,7 +27,7 @@ const Verdict = z.object({
 const judge = (transcript: string) =>
   AI.gen(Verdict, `Who won this exchange?\n\n${transcript}`, {
     prompt: "You are a strict debate judge.",
-  }).pipe(Mode.config({ temperature: 1.3 }), Deepseek(), Emit.discard, Fail.orThrow);
+  }).pipe(Mode.config({ temperature: 1.3 }), Deepseek(), Events.discard, Fail.orThrow);
 
 const Score = Var.tag<Record<"Ada" | "Linus", number>>()("score");
 

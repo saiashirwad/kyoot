@@ -1,8 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import * as Emit from "kyoot/emit";
 import * as Fail from "kyoot/fail";
-import { chatCompletions, Model, ProviderError, type Request } from "@kyoot/ai";
+import { chatCompletions, Events, Model, ProviderError, type Request } from "@kyoot/ai";
 import { Clock, runPromise } from "kyoot/async";
 
 const options = { url: "https://example.test/chat", model: "test", apiKey: "secret" };
@@ -54,7 +53,7 @@ test("chatCompletions streams text, a split tool call, and usage", async () => {
 
   try {
     const [completion, events] = await runPromise(
-      Model(request).pipe(chatCompletions(options), Emit.collect, Fail.orThrow),
+      Model(request).pipe(chatCompletions(options), Events.collect, Fail.orThrow),
     );
     assert.deepEqual(completion, {
       text: "Hello there",
@@ -81,7 +80,7 @@ test("chatCompletions retries 429 with virtual backoff", async () => {
 
   try {
     const r = await runPromise(
-      Model(request).pipe(chatCompletions(options), Emit.discard, Fail.orThrow, Clock.virtual),
+      Model(request).pipe(chatCompletions(options), Events.discard, Fail.orThrow, Clock.virtual),
     );
     assert.deepEqual(r, [{ text: "ok", toolCalls: [], usage: { input: 0, output: 0 } }, 500]);
     assert.equal(calls, 2);
@@ -100,7 +99,7 @@ test("chatCompletions does not retry 401", async () => {
 
   try {
     const [r, elapsed] = await runPromise(
-      Model(request).pipe(chatCompletions(options), Emit.discard, Fail.run, Clock.virtual),
+      Model(request).pipe(chatCompletions(options), Events.discard, Fail.run, Clock.virtual),
     );
     assert.equal(r.ok, false);
     assert.ok(
@@ -123,7 +122,7 @@ test("chatCompletions fails a stream that ends without [DONE]", async () => {
     response([event({ choices: [{ delta: { content: "partial" } }] })]);
   try {
     const result = await runPromise(
-      Model(request).pipe(chatCompletions(options), Emit.discard, Fail.run),
+      Model(request).pipe(chatCompletions(options), Events.discard, Fail.run),
     );
     assert.ok(
       !result.ok && result.cause._tag === "Fail" && result.cause.error instanceof ProviderError,

@@ -1,12 +1,11 @@
 import { Kyoot } from "kyoot";
-import type { Row } from "kyoot";
 import * as Var from "kyoot/var";
 import { loop, type Options as Loop } from "./loop.ts";
 import type { Message } from "./model.ts";
 import type { Schema } from "./schema.ts";
 import type { Tool } from "./tool.ts";
 
-export interface Options<T extends Tool = never, M extends Row = {}> extends Loop<T, M> {
+export interface Options<T extends Tool = never, R = unknown> extends Loop<T, R> {
   readonly system?: string;
   readonly messages?: readonly Message[];
 }
@@ -16,26 +15,26 @@ const seed = (options?: Options<any, any>): readonly Message[] => [
   ...(options?.messages ?? []),
 ];
 
-export const ask = <T extends Tool = never, M extends Row = {}>(
+export const ask = <T extends Tool = never, R = unknown>(
   input: string,
-  options: Options<T, M> = {},
+  options: Options<T, R> = {},
 ) =>
-  loop<string, T, M>([...seed(options), { role: "user", content: input }], options).map(
+  loop<string, T, R>([...seed(options), { role: "user", content: input }], options).map(
     ([value]) => value,
   );
 
-export const gen = <A, T extends Tool = never, M extends Row = {}>(
+export const gen = <A, T extends Tool = never, R = unknown>(
   schema: Schema<A>,
   input: string,
-  options: Options<T, M> = {},
+  options: Options<T, R> = {},
 ) =>
-  loop<A, T, M>([...seed(options), { role: "user", content: input }], options, schema).map(
+  loop<A, T, R>([...seed(options), { role: "user", content: input }], options, schema).map(
     ([value]) => value,
   );
 
-export const thread = <const Id extends string, T extends Tool = never, M extends Row = {}>(
+export const thread = <const Id extends string, T extends Tool = never, R = unknown>(
   id: Id,
-  options: Options<T, M> = {},
+  options: Options<T, R> = {},
 ) => {
   const history = Var.tag<readonly Message[]>()(`ai/thread/${id}` as const);
   const system: readonly Message[] = options.system
@@ -46,7 +45,7 @@ export const thread = <const Id extends string, T extends Tool = never, M extend
     Kyoot.gen(function* () {
       const prev = yield* history.get();
       const user: Message = { role: "user", content: input };
-      const [value, added] = yield* loop<A, T, M>([...system, ...prev, user], options, schema);
+      const [value, added] = yield* loop<A, T, R>([...system, ...prev, user], options, schema);
       yield* history.set([...prev, user, ...added]);
       return value;
     });

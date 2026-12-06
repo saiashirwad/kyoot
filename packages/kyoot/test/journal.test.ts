@@ -102,7 +102,7 @@ test("journal: handler state inside the program is rebuilt by replay", () => {
     const roll = yield* Random.int(100);
     yield* Count.update((n) => n + roll);
     yield* Ask("pause");
-    return yield* Count.get();
+    return yield* Count.get;
   }).pipe(Count.run(0), Random.seeded(7));
   const journal: Journal.Entry[] = [];
   const first: any = pending(Journal.step(program, journal)).resume("x");
@@ -112,7 +112,7 @@ test("journal: handler state inside the program is rebuilt by replay", () => {
 
 test("journal: Math.random inside the program throws instead of breaking replay", () => {
   const program = Kyoot.gen(function* () {
-    return yield* Ask(String(yield* Random.next()));
+    return yield* Ask(String(yield* Random.next));
   }).pipe(Random.live);
   assert.throws(() => Journal.step(program), /Math.random\(\) inside a journaled step/);
 });

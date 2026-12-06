@@ -4,7 +4,7 @@ import { Kyoot } from "../src/index.ts";
 import * as Random from "../src/effects/random.ts";
 
 const three = Kyoot.gen(function* () {
-  return [yield* Random.next(), yield* Random.next(), yield* Random.int(10)];
+  return [yield* Random.next, yield* Random.next, yield* Random.int(10)];
 });
 
 test("Random.seeded is deterministic and in range", () => {

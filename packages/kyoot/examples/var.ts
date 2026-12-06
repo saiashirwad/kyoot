@@ -5,10 +5,10 @@ const Count = Var.tag<number>()("Count");
 const Name = Var.tag<string>()("Name");
 
 const program = Kyoot.gen(function* () {
-  const before = yield* Count.get();
-  const name = yield* Name.get();
+  const before = yield* Count.get;
+  const name = yield* Name.get;
   yield* Count.update((count) => count + 1);
-  const after = yield* Count.get();
+  const after = yield* Count.get;
   return { before, name, after };
 });
 

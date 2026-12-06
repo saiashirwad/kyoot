@@ -239,7 +239,7 @@ test("sim: ordinary handlers can sleep, fail, and draw seeded randomness", () =>
     Fail.catchAll((e: string) => e),
     Flaky.handle(() =>
       Kyoot.gen(function* () {
-        if ((yield* Random.next()) < 0.5) return yield* Fail.fail("connection reset");
+        if ((yield* Random.next) < 0.5) return yield* Fail.fail("connection reset");
         yield* Clock.sleep(250);
         return 42;
       }),

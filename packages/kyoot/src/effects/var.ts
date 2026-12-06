@@ -10,7 +10,7 @@ export type UpdateRow<Id extends string, V> = {
 export type VarRow<Id extends string, V> = GetRow<Id, V> & SetRow<Id, V> & UpdateRow<Id, V>;
 
 export interface Tag<Id extends string, V> {
-  get(): Kyoot<V, GetRow<Id, V>>;
+  readonly get: Kyoot<V, GetRow<Id, V>>;
   set(value: V): Kyoot<void, SetRow<Id, V>>;
   update(f: (value: V) => V): Kyoot<void, UpdateRow<Id, V>>;
   readonly intercept: {
@@ -35,7 +35,7 @@ export const tag =
     });
     const getOp = ops.get(undefined);
     return {
-      get: () => getOp,
+      get: getOp,
       set: ops.set,
       update: ops.update,
       intercept: {

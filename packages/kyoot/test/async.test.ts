@@ -460,7 +460,7 @@ test("all: each fiber collects what it emits", async () => {
 
 test("fork: a fiber's Var and Random.seeded are its own", async () => {
   const Count = Var.tag<number>()("Count");
-  const draw = Random.next();
+  const draw = Random.next;
   const child = Kyoot.gen(function* () {
     yield* Count.update((n) => n + 10);
     return yield* draw;

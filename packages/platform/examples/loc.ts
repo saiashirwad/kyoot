@@ -2,7 +2,7 @@ import { Kyoot } from "kyoot";
 import * as Fail from "kyoot/fail";
 import { Command, FileSystem } from "@kyoot/platform";
 import * as Node from "@kyoot/platform/node";
-import { runPromise } from "kyoot/async";
+import * as Async from "kyoot/async";
 
 const linesPerPackage = Kyoot.gen(function* () {
   const { stdout } = yield* Command.run("git", ["ls-files", "--", "*.ts"]);
@@ -15,4 +15,4 @@ const linesPerPackage = Kyoot.gen(function* () {
   return counts;
 });
 
-console.log(await linesPerPackage.pipe(Node.provide, Fail.orThrow, runPromise));
+console.log(await linesPerPackage.pipe(Node.provide, Fail.orThrow, Async.runPromise));

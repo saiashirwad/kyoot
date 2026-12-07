@@ -9,7 +9,7 @@ import * as Async from "kyoot/async";
 import * as Clock from "kyoot/clock";
 import * as Fiber from "kyoot/fiber";
 import * as Sim from "kyoot/sim";
-import { FileSystem, Memory } from "@kyoot/platform";
+import { FileSystem } from "@kyoot/platform";
 import * as Node from "@kyoot/platform/node";
 
 const copyTwice = (from: string, to: string) =>
@@ -29,7 +29,7 @@ test("fs effects: Memory.fs handles them in sim, Node.fs handles them live", asy
       return yield* next(p);
     },
   });
-  const r = Sim.run(copyTwice("/in", "/out").pipe(slowRead, Memory.fs({ "/in": "ab" })), {
+  const r = Sim.run(copyTwice("/in", "/out").pipe(slowRead, FileSystem.memory({ "/in": "ab" })), {
     seed: 3,
   });
   assert.ok(r.exit.ok);
@@ -50,13 +50,16 @@ test("fs effects: Memory.fs fails with a typed FsError the program catches in si
   const readOr = (path: string) =>
     FileSystem.readFile(path).pipe(Fail.catchAll((e: FileSystem.FsError) => `${e.code}:${e.path}`));
   const caught = Sim.run(
-    Fiber.all([readOr("/nope"), readOr("/yes")]).pipe(Fail.orThrow, Memory.fs({ "/yes": "data" })),
+    Fiber.all([readOr("/nope"), readOr("/yes")]).pipe(
+      Fail.orThrow,
+      FileSystem.memory({ "/yes": "data" }),
+    ),
     { seed: 1 },
   );
   assert.ok(caught.exit.ok);
   assert.deepEqual(caught.exit.value[0], ["NotFound:/nope", "data"]);
 
-  const failed = Sim.run(FileSystem.readFile("/nope").pipe(Memory.fs({})), { seed: 1 });
+  const failed = Sim.run(FileSystem.readFile("/nope").pipe(FileSystem.memory({})), { seed: 1 });
   assert.ok(!failed.exit.ok && failed.exit.cause._tag === "Fail");
   assert.ok(failed.exit.cause.error instanceof FileSystem.FsError);
 });

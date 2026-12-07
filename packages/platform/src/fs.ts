@@ -1,5 +1,5 @@
-import { effect, service } from "kyoot";
-import type { Op as RowOp } from "kyoot";
+import { effect, service, type Op } from "kyoot";
+import { makeMemory } from "./memory.ts";
 
 export type Code =
   | "NotFound"
@@ -43,7 +43,7 @@ export interface Stat {
 
 type Path = { readonly path: string };
 
-export type Payload = {
+type Payload = {
   readFile: Path;
   writeFile: Path & { readonly data: string };
   appendFile: Path & { readonly data: string };
@@ -55,7 +55,7 @@ export type Payload = {
   rename: Path & { readonly to: string };
 };
 
-export type Answer = {
+type Answer = {
   readFile: string;
   writeFile: void;
   appendFile: void;
@@ -67,9 +67,9 @@ export type Answer = {
   rename: void;
 };
 
-type Failing = { fail: RowOp<FsError, never> };
+type Failing = { fail: Op<FsError, never> };
 
-export type FsRow = { [N in Name as `fs/${N}`]: RowOp<Payload[N], Answer[N]> };
+export type Row = { [N in Name as `fs/${N}`]: Op<Payload[N], Answer[N]> };
 
 const ops = service("fs", {
   readFile: effect<Payload["readFile"], Answer["readFile"], Failing>(),
@@ -86,6 +86,8 @@ const ops = service("fs", {
 export const handle = ops.handle;
 
 export const intercept = ops.intercept;
+
+export const memory = makeMemory(ops.handle, FsError);
 
 export const readFile = (path: string) => ops.readFile({ path });
 

@@ -59,7 +59,7 @@ export const fs = FileSystem.handle({
   rename: ({ path, to }) => attempt("rename", path, () => fsp.rename(path, to)),
 });
 
-const exec = (op: Command.Op, signal: AbortSignal) =>
+const exec = (op: Command.Request, signal: AbortSignal) =>
   new Promise<Command.Output>((resolve, reject) => {
     const child = execFile(
       op.command,
@@ -81,6 +81,5 @@ export const command = Command.handle((op) =>
   ),
 );
 
-export const provide = <A, S extends Row & Partial<FileSystem.FsRow & Command.CommandRow>>(
-  k: K<A, S>,
-) => k.pipe(fs, command);
+export const provide = <A, S extends Row & Partial<FileSystem.Row & Command.Row>>(k: K<A, S>) =>
+  k.pipe(fs, command);

@@ -8,7 +8,7 @@ import { Kyoot } from "kyoot";
 import * as Fail from "kyoot/fail";
 import { Command } from "@kyoot/platform";
 import * as Node from "@kyoot/platform/node";
-import { InterruptedError, runFiber, runPromise } from "kyoot/async";
+import * as Async from "kyoot/async";
 
 const node = (script: string, options?: Command.Options) =>
   Command.run("node", ["-e", script], options).pipe(Node.command);
@@ -27,8 +27,8 @@ test("command: interrupt stops the child process", async () => {
       () => true,
       () => false,
     );
-  const fiber = runFiber(node(script).pipe(Fail.orThrow));
-  const interrupted = assert.rejects(fiber.promise, InterruptedError);
+  const fiber = Async.runFiber(node(script).pipe(Fail.orThrow));
+  const interrupted = assert.rejects(fiber.promise, Async.InterruptedError);
   try {
     for (let i = 0; !(await exists(ready)); i++) {
       assert.ok(i < 500, "child did not start");
@@ -44,7 +44,7 @@ test("command: interrupt stops the child process", async () => {
 });
 
 test("command: exit code and output", async () => {
-  const out = await runPromise(
+  const out = await Async.runPromise(
     node("process.stdout.write('hi'); process.stderr.write('!'); process.exit(3)").pipe(
       Fail.orThrow,
     ),
@@ -53,7 +53,7 @@ test("command: exit code and output", async () => {
 });
 
 test("command: stdin, cwd, env", async () => {
-  const out = await runPromise(
+  const out = await Async.runPromise(
     node("process.stdin.pipe(process.stdout); console.error(process.cwd(), process.env.KYOOT)", {
       stdin: "ping",
       cwd: "/",
@@ -65,7 +65,9 @@ test("command: stdin, cwd, env", async () => {
 });
 
 test("command: a program that cannot start is a CommandError", async () => {
-  const r = await runPromise(Command.run("kyoot-no-such-binary").pipe(Node.command, Fail.run));
+  const r = await Async.runPromise(
+    Command.run("kyoot-no-such-binary").pipe(Node.command, Fail.run),
+  );
   assert.ok(!r.ok && r.cause._tag === "Fail" && r.cause.error instanceof Command.CommandError);
 });
 

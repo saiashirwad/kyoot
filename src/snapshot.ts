@@ -1,5 +1,3 @@
-// How a journal keeps values: apart from the ones the program holds, and in a form that survives JSON.
-
 type Swap = (value: object, walk: (value: unknown) => unknown) => unknown;
 
 const isPlain = (value: object) => {
@@ -7,7 +5,6 @@ const isPlain = (value: object) => {
   return proto === null || proto === Object.prototype;
 };
 
-/** Copies arrays and plain objects. Anything else stays the same object, unless `swap` replaces it. */
 const copy = (value: unknown, swap: Swap): unknown => {
   const seen = new Map<unknown, unknown>();
   const walk = (v: unknown): unknown => {
@@ -27,18 +24,14 @@ const copy = (value: unknown, swap: Swap): unknown => {
   return walk(value);
 };
 
-/** A copy that stays as it is when the original is changed. */
 export const copyOf = (value: unknown): unknown => copy(value, (v) => v);
 
-/** A copy in which every Error is data. JSON.stringify leaves nothing of a real one. */
 export const toData = (value: unknown): unknown => copy(value, errorToData);
 
-/** A copy in which that data is an Error again, though not of its original class. */
 export const fromData = (value: unknown): unknown => copy(value, dataToError);
 
 const ERROR = "kyoot/error";
 
-/** An Error as data. `fields` are the properties JSON.stringify would show, `ERROR` the rest. */
 interface ErrorData {
   readonly [ERROR]: object;
   readonly fields: object;

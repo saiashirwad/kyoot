@@ -1,14 +1,12 @@
 import type { Frame, Machine, Scope, Waiting } from "./machine.ts";
 import type { AnyEffect, FailOp, Row } from "./row.ts";
 
-/** A program that performs the effects in S and ends with an A. Nothing happens until it is run. */
 export interface Kyoot<A, S extends Row = never> extends Pipeable {
   /** S is an output: a contravariant one would keep the empty row from widening. */
   readonly _row?: () => S;
 
   map<B>(f: (value: A) => B): Kyoot<B, S>;
 
-  /** The defaults are for an `f` that only throws. */
   flatMap<B = never, S2 extends Row = never>(f: (value: A) => Kyoot<B, S2>): Kyoot<B, S | S2>;
 
   /**
@@ -62,10 +60,6 @@ interface Pipeable {
   ): H;
 }
 
-/**
- * What a callback may return: the answer, a program that computes it, or a generator. It can use any
- * effect, but fail only with E. An answer that is itself a program has to come wrapped in one.
- */
 export type Body<A = unknown, E = any> = 0 extends 1 & A
   ? any
   : [A] extends [AnyKyoot | Generator<any, any, any>]
@@ -82,7 +76,6 @@ export type BodyRow<R> =
       ? S
       : never;
 
-/** A program is its first step: what it does to the machine, and which program comes after that. */
 export class Program {
   readonly start: (m: Machine) => unknown;
 
@@ -109,7 +102,6 @@ export class Program {
 
 const program = (start: (m: Machine) => unknown): any => new Program(start);
 
-/** Runs `k`, with `frame` to say what happens when it is over. */
 const within = (k: unknown, frame: Frame): any =>
   program((m) => {
     m.stack.push(frame);
@@ -133,7 +125,6 @@ export const raise = (error: unknown): Kyoot<never> => new Raise(error) as never
 export const perform = (key: string, payload: unknown): AnyKyoot =>
   program((m) => m.perform(key, payload));
 
-/** Answers ops by name. The result either resumes the program at `op`, or replaces the program. */
 export type Handlers = Readonly<Record<string, (payload: any, op: Waiting) => unknown>>;
 
 export const install =
@@ -144,14 +135,12 @@ export const install =
       return k;
     });
 
-/** Runs `cleanup` when the program above this ends, whichever way it ends. */
 const cleaning = (cleanup: () => AnyKyoot): Frame => ({
   value: (value, m) => m.cleanUp(cleanup, { index: Infinity, then: succeed(value) }),
   error: (error, m) => m.cleanUp(cleanup, { index: Infinity, then: raise(error) }),
   cancel: cleanup,
 });
 
-/** Installs handlers that can end the program in there. That takes along the fibers it forked. */
 export const enclose =
   (handlers: Handlers) =>
   (k: AnyKyoot): AnyKyoot =>
@@ -162,15 +151,12 @@ export const enclose =
       return k;
     });
 
-/** Continues the program that is waiting at `op`, with `k` in the op's place. */
 export const resumeAt = (op: Waiting, k: unknown): AnyKyoot => program((m) => m.answer(op, k));
 
-/** Ends the program in a scope, with `k` in its place. */
 export const end = (scope: Scope, k: unknown): AnyKyoot => program((m) => m.unwind(scope.exit(k)));
 
 export const halt: AnyKyoot = program((m) => m.halt());
 
-/** What a generator returns when it is abandoned, unless something in it returns first. */
 const ABANDONED = Symbol("abandoned");
 
 const generate = (generator: Generator<unknown, unknown, unknown>): AnyKyoot => {
@@ -185,7 +171,6 @@ const generate = (generator: Generator<unknown, unknown, unknown>): AnyKyoot => 
   const frame: Frame = {
     value: (value, m) => after(generator.next(value), m),
     error: (error, m) => after(generator.throw(error), m),
-    // Runs the `finally` blocks it is in. Those may perform effects too.
     cancel: (m) => {
       abandoned = true;
       return after(generator.return(ABANDONED), m);
@@ -197,21 +182,17 @@ const generate = (generator: Generator<unknown, unknown, unknown>): AnyKyoot => 
 const isGenerator = (value: unknown): value is Generator<unknown, unknown, unknown> =>
   Object.prototype.toString.call(value) === "[object Generator]";
 
-/** Whether a callback returned something to run, and not the answer itself. */
 export const isRunnable = (body: unknown): boolean => body instanceof Program || isGenerator(body);
 
-/** What a callback returned, as a program. */
 export const toKyoot = (body: unknown): AnyKyoot =>
   body instanceof Program ? body : isGenerator(body) ? generate(body) : succeed(body);
 
-/** Calls `f` each time the program runs, and carries on with what it returns. */
 export const defer = <R>(f: () => R): Kyoot<BodyValue<R>, BodyRow<R>> =>
   program(() => toKyoot(f()));
 
 export const gen: <A, S extends Row = never>(f: () => Generator<S, A, unknown>) => Kyoot<A, S> =
   defer as never;
 
-/** Runs `cleanup` when the program ends, whichever way it ends. Interrupts wait for it to finish. */
 export const ensuring =
   <R>(cleanup: () => R) =>
   <A, S extends Row>(k: Kyoot<A, S>): Kyoot<A, S | BodyRow<R>> =>
@@ -220,7 +201,6 @@ export const ensuring =
       cleaning(() => toKyoot(cleanup())),
     );
 
-/** Recovers from what the program throws. `Fail.catchAll` is for what it fails with. */
 export const catchDefect =
   <R>(f: (defect: unknown) => R) =>
   <A, S extends Row>(k: Kyoot<A, S>): Kyoot<A | BodyValue<R>, S | BodyRow<R>> =>

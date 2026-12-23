@@ -1,4 +1,3 @@
-// Stateless checks of real functions over listed inputs.
 import { Fiber } from "../src/index.ts";
 import { run } from "../src/sim/scheduler.ts";
 import { bounded, pct, random, replay } from "../src/sim/strategy.ts";

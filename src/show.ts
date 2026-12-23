@@ -1,4 +1,3 @@
-/** JSON.stringify, except that bigints and cycles become text instead of throwing. */
 export const stringify = (value: unknown): string | undefined => {
   const ancestors: unknown[] = [];
   return JSON.stringify(value, function (this: any, _key: string, val: unknown) {

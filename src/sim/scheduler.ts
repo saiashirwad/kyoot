@@ -10,7 +10,6 @@ import type { FailOp, FailureOf, Only, Row } from "../row.ts";
 import { show, showExit, showTime } from "./format.ts";
 import { prng, random, type Strategy } from "./strategy.ts";
 
-/** What the simulator answers itself. A program has to handle everything else. */
 export type SimOps = OpsOf<typeof FiberOps> | OpsOf<typeof Clock> | OpsOf<typeof Random>;
 
 export type SimProgram<A, S extends Row> = Kyoot<A, S> & Only<S, SimOps | FailOp<unknown>>;
@@ -35,13 +34,10 @@ export interface TraceEvent {
 
 export interface SimResult<A, E> {
   readonly seed: number;
-  /** Which fiber got each turn, by id. `Sim.replay` takes this. */
   readonly schedule: ReadonlyArray<number>;
-  /** How often another fiber got the turn although the last one could have gone on. */
   readonly preemptions: number;
   readonly exit: SimExit<A, E>;
   readonly trace: ReadonlyArray<TraceEvent>;
-  /** The time at the end. */
   readonly now: number;
 }
 
@@ -49,14 +45,10 @@ interface FiberState {
   readonly handle: Fiber<unknown, unknown>;
   readonly machine: Machine<Exit<unknown, unknown>>;
   readonly parent: FiberState | undefined;
-  /** Where its parent forked it. */
   readonly place: Place;
   readonly children: FiberState[];
-  /** When it wakes up, if it is asleep. */
   until: number | undefined;
-  /** The fibers it waits for, if any. One of them ending may be what it needs. */
   waiting: { readonly on: ReadonlyArray<FiberState>; readonly check: () => void } | undefined;
-  /** It has nothing left to interrupt, and only waits for its children to end. */
   ending: boolean;
   exit: FiberExit | undefined;
 }
@@ -66,7 +58,6 @@ const INTERRUPTED: FiberExit = { ok: false, cause: { _tag: "Interrupted" } };
 const hasEnded = (f: FiberState) => f.exit !== undefined;
 const namesOf = (fibers: ReadonlyArray<FiberState>) => fibers.map((f) => f.handle.name).join(", ");
 
-/** Runs a program on virtual time. The strategy chooses which fiber gets each turn. */
 export function run<A, S extends Row>(
   program: SimProgram<A, S>,
   { seed, maxSteps = 100_000, strategy = random }: RunOptions,
@@ -84,7 +75,6 @@ export function run<A, S extends Row>(
   const log = (f: FiberState, what: string) =>
     trace.push({ time: now, fiber: f.handle.name, what });
 
-  /** Puts `f` in line for a turn, whatever it was waiting for. Its machine knows what it does then. */
   const enqueue = (f: FiberState) => {
     f.until = undefined;
     f.waiting = undefined;
@@ -121,7 +111,6 @@ export function run<A, S extends Row>(
     return f;
   };
 
-  /** Has `f` wait for other fibers until `ready` holds, and then does `then`. */
   const wait = (
     f: FiberState,
     on: ReadonlyArray<FiberState>,
@@ -137,7 +126,6 @@ export function run<A, S extends Row>(
     check();
   };
 
-  /** Has `f` interrupt fibers, wait until they have ended, and then do `then`. */
   const stop = (f: FiberState, targets: ReadonlyArray<FiberState>, then: () => void) => {
     // It can't wait for its own end. If it is cleaning up, it carries on with that.
     const others = targets.filter((other) => other !== f);
@@ -147,7 +135,6 @@ export function run<A, S extends Row>(
     }
   };
 
-  /** Ends `f`, once the fibers it leaves behind have been stopped. */
   const finish = (f: FiberState, exit: () => FiberExit) => {
     f.ending = true;
     stop(f, f.children, () => {
@@ -255,7 +242,6 @@ export function run<A, S extends Row>(
     }
   };
 
-  /** Moves time on to when the next sleeper wakes up. False if everyone waits for someone else. */
   const wake = () => {
     const times = fibers.flatMap((f) => f.until ?? []);
     if (times.length === 0) return false;

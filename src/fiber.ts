@@ -5,7 +5,6 @@ import type { Exit, Interrupted } from "./fail.ts";
 import { gen, halt, type AnyKyoot, type Kyoot, type RowOf, type ValueOf } from "./program.ts";
 import type { FailRow, FailureOf, Row, WithoutFail } from "./row.ts";
 
-/** A program that runs next to the one that forked it, and ends with an A or fails with an E. */
 export interface Fiber<out A, out E = never> {
   readonly id: number;
   readonly name: string;
@@ -15,14 +14,10 @@ export interface Fiber<out A, out E = never> {
 type AnyFiber = Fiber<unknown, unknown>;
 export type FiberExit<A = unknown, E = unknown> = Exit<A, E, Interrupted>;
 
-/** What a driver has to answer to have fibers. `Fiber` has the typed ways to perform these. */
 export const FiberOps = effect("fiber", {
   fork: op<{ readonly program: AnyKyoot; readonly name: string | undefined }, AnyFiber>(),
-  /** Waits until one of these fibers has ended, and tells which was first, and how. */
   first: op<ReadonlyArray<AnyFiber>, readonly [fiber: AnyFiber, exit: FiberExit]>(),
-  /** Stops these fibers, and waits until they have cleaned up. */
   interrupt: op<ReadonlyArray<AnyFiber>>(),
-  /** Ends the fiber that performs it, as interrupted. */
   stop: op<void, never>(),
   yieldNow: op(),
 });
@@ -43,19 +38,15 @@ const fork = <A, S extends Row>(
 ): Kyoot<Fiber<A, FailureOf<S>>, Forks | WithoutFail<S>> =>
   FiberOps.fork({ program, name: options.name }) as never;
 
-/** Waits for a fiber, and tells how it ended. */
 const wait = <A, E>(fiber: Fiber<A, E>): Kyoot<FiberExit<A, E>, Waits> =>
   FiberOps.first([fiber]).map(([, exit]) => exit) as never;
 
-/** Ends like a fiber did. An interrupted one has no value to give, so then this stops as well. */
 const endLike = <A, E>(exit: FiberExit<A, E>): Kyoot<A, Stops | FailRow<E>> =>
   !exit.ok && exit.cause._tag === "Interrupted" ? halt : Fail.fromExit(exit as Exit<A, E>);
 
-/** Waits for a fiber, and ends the way it did. */
 const join = <A, E>(fiber: Fiber<A, E>): Kyoot<A, Waits | Stops | FailRow<E>> =>
   wait(fiber).flatMap((exit) => endLike(exit));
 
-/** Runs programs at the same time, ends the way the first of them does, and stops the others. */
 const race = <const Ks extends ReadonlyArray<AnyKyoot>>(
   programs: Ks,
   { names = [] }: { readonly names?: ReadonlyArray<string> } = {},
@@ -70,10 +61,6 @@ const race = <const Ks extends ReadonlyArray<AnyKyoot>>(
     return yield* endLike(exit);
   }) as never;
 
-/**
- * Runs programs at the same time, or `concurrency` of them at a time, and collects their values. If
- * one doesn't end with a value, this ends the way it did, and stops the others.
- */
 const all = <const Ks extends ReadonlyArray<AnyKyoot>>(
   programs: Ks,
   options: { readonly concurrency?: number; readonly names?: ReadonlyArray<string> } = {},
@@ -108,7 +95,6 @@ export class Timeout {
   }
 }
 
-/** Fails with a Timeout, and stops the program, if it takes longer than `ms`. */
 const timeout = <A, S extends Row>(
   ms: number,
   program: Kyoot<A, S>,
@@ -122,9 +108,7 @@ export const Fiber = {
   fork,
   join,
   wait,
-  /** Stops fibers, and waits until they have cleaned up. */
   interrupt: (...fibers: ReadonlyArray<AnyFiber>) => FiberOps.interrupt(fibers),
-  /** Lets other fibers go first. */
   yieldNow: () => FiberOps.yieldNow(),
   all,
   race,

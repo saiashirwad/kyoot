@@ -1,4 +1,3 @@
-// An order that lives across requests. Each request replays the journal, then gives one more answer.
 import { effect, Fail, Kyoot, op } from "kyoot";
 import * as Journal from "kyoot/journal";
 
@@ -21,7 +20,6 @@ export const order = Kyoot.gen(function* () {
   return `paid, receipt ${yield* Payments.charge({ cents })}`;
 }).pipe(Fail.catchTag("Declined", ({ reason }) => `declined: ${reason}`));
 
-/** What has to survive a restart: one journal per order, as JSON. */
 export const db = new Map<string, string>();
 export const charges: number[] = [];
 

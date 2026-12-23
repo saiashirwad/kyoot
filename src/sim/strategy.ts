@@ -1,7 +1,5 @@
-/** Picks which of the runnable fibers gets a turn, given how many turns there have been. */
 export type Chooser = (runnable: ReadonlyArray<number>, turn: number) => number;
 
-/** Makes a chooser. The same seed makes one that chooses the same. */
 export type Strategy = (seed: number) => Chooser;
 
 /** Mulberry32. */
@@ -15,14 +13,12 @@ export const prng = (seed: number) => {
   };
 };
 
-/** `count` different turns out of the first `steps`. */
 const someTurns = (r: () => number, count: number, steps: number) => {
   const turns = new Set<number>();
   while (turns.size < Math.min(count, steps)) turns.add(Math.floor(r() * steps));
   return turns;
 };
 
-/** Any runnable fiber, every turn. */
 export const random: Strategy = (seed) => {
   const r = prng(seed);
   return (runnable) => runnable[Math.floor(r() * runnable.length)]!;
@@ -51,7 +47,6 @@ export const pct =
     };
   };
 
-/** Lets a fiber go on for as long as it can, except at a few of the first `steps` turns. */
 export const bounded =
   ({
     preemptions = 2,
@@ -69,7 +64,6 @@ export const bounded =
     };
   };
 
-/** Repeats a schedule. Where that no longer fits the program, the first runnable fiber goes. */
 export const replay =
   (schedule: ReadonlyArray<number>): Strategy =>
   () =>

@@ -17,7 +17,6 @@ const die = (error: Error = boom) =>
     throw error;
   });
 
-/** Runs `k` in a `try`, and `cleanup` in its `finally`. */
 const closing = <A, S extends Row, S2 extends Row = never>(
   k: Kyoot<A, S>,
   cleanup: () => Kyoot<unknown, S2> | void,

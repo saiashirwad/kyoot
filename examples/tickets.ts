@@ -1,4 +1,3 @@
-// Two fans want the last ticket. The simulator finds the schedule that sells it twice.
 import { effect, Fiber, Kyoot, op, type Row } from "kyoot";
 import * as Sim from "kyoot/sim";
 
@@ -37,7 +36,6 @@ const names = ["alice", "bob"];
 export const atTheSameTime = Fiber.all(names.map(buyTicket), { names });
 export const atTheSameTimeSafely = Fiber.all(names.map(buyTicketSafely), { names });
 
-/** Runs a program against a store with one ticket left, and tells who was charged. */
 export const withStore = <A, S extends Row>(program: Kyoot<A, S>) =>
   Kyoot.defer(() => {
     const db = new Map([["tickets", 1]]);

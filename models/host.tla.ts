@@ -1,5 +1,3 @@
-// A host that keeps what it was given and what it gave, and changes it whenever it likes. The program
-// has to end the same as it does after a restart, whatever the answers look like.
 import { effect, Kyoot, op } from "../src/index.ts";
 import * as Journal from "../src/journal.ts";
 

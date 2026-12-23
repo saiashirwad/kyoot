@@ -1,4 +1,3 @@
-// A checkout that asks for its next event. Whoever drives it decides where the events come from.
 import { effect, Kyoot, op } from "kyoot";
 
 type Event =
@@ -24,7 +23,6 @@ const paying = (cart: readonly string[]) =>
     return `paid for ${cart.join(", ")}`;
   });
 
-/** Gets every event first, so that no state has to know about cancelling. */
 const cancellable = Events.next.control(function* (_, resume) {
   const event = yield* Events.next();
   return event.type === "cancel" ? "cancelled" : yield* resume(event);

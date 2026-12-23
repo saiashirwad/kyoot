@@ -1,5 +1,3 @@
-// A program can't tell which driver runs it, or which parts of it have a fiber of their own. So here
-// are random programs, each run in all of these ways.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Clock, effect, Fail, Fiber, Kyoot, op, type OpsOf, type Step } from "../src/index.ts";
@@ -9,7 +7,6 @@ import { prng } from "../src/sim/strategy.ts";
 
 const Host = effect("host", { ask: op<number, number, string>(), stop: op<number, never>() });
 
-/** What the host makes of a question: mostly an answer, sometimes a failure. */
 const reply = (question: number) =>
   question % 5 === 0
     ? { fail: `no ${question}`, resume: 0 }
@@ -17,11 +14,9 @@ const reply = (question: number) =>
 
 type AnyProgram = Kyoot<any, any>;
 
-/** A random program that notes what it does in `log`. */
 const randomProgram = (
   random: () => number,
   log: string[],
-  /** Done to every part of the program. */
   around = (part: AnyProgram) => part,
 ): AnyProgram => {
   let id = 0;
@@ -77,7 +72,6 @@ const randomProgram = (
 
 type Asks = OpsOf<typeof Host.ask>;
 
-/** The same program every time it is run. It ends with its exit and its log. */
 const programOf = (seed: number, around?: (part: AnyProgram) => AnyProgram): Kyoot<unknown, Asks> =>
   Kyoot.defer(() => {
     const log: string[] = [];
@@ -97,7 +91,6 @@ const answered = (program: Kyoot<unknown, Asks>) =>
     }),
   );
 
-/** Answers a program step by step. After each answer, `restart` may give another step to go on with. */
 const drive = (step: Step<unknown, Asks>, restart = (step: Step<unknown, Asks>) => step) => {
   while (!step.done) {
     const { fail, resume } = reply(step.payload);

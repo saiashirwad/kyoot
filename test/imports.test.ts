@@ -5,7 +5,6 @@ import { test } from "node:test";
 
 const src = resolve(import.meta.dirname, "../src");
 
-/** Everything a module imports, directly or through others. */
 const importsOf = (entry: string) => {
   const files = [resolve(src, entry)];
   const packages = new Set<string>();

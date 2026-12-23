@@ -26,7 +26,6 @@ export type Failure<E> = { readonly _tag: "Fail"; readonly error: E };
 export type Defect = { readonly _tag: "Defect"; readonly defect: unknown };
 export type Interrupted = { readonly _tag: "Interrupted" };
 
-/** How a program ended: with a value, a failure it declares, a defect, or in one of the ways in X. */
 export type Exit<A, E = never, X = never> = Ok<A> | Err<Failure<E> | Defect | X>;
 
 export const Exit = {
@@ -37,7 +36,6 @@ export const Exit = {
 
 export const fail = <E>(error: E): Kyoot<never, FailOp<E>> => perform(FAIL, error) as never;
 
-/** Ends `k` at its first failure. What comes after sees `k` with all of its cleanup done. */
 const settle = (k: AnyKyoot): Kyoot<Ok<any> | Err<Failure<any>>, any> =>
   install({ [FAIL]: (error) => succeed(Exit.fail(error)) })(k.map(Exit.ok));
 
@@ -46,7 +44,6 @@ const recover =
   (k: AnyKyoot): any =>
     settle(k).flatMap((exit) => (exit.ok ? succeed(exit.value) : toKyoot(f(exit.cause.error))));
 
-/** Ends with an Exit instead of failing or throwing. */
 export const run = <A, S extends Row>(
   k: Kyoot<A, S>,
 ): Kyoot<Exit<A, FailureOf<S>>, WithoutFail<S>> => settle(k).pipe(catchDefect(Exit.defect));
@@ -63,7 +60,6 @@ export const fromExit = <A, E>(exit: Exit<A, E>): Kyoot<A, FailRow<E>> => {
 type ErrorOf<S extends Row> = Row extends S ? unknown : FailureOf<S>;
 type Tagged<E, Tag> = Extract<E, { readonly _tag: Tag }>;
 
-/** `unknown` if a callback that takes E can take every `Failure`, else an error that names the rest. */
 type Takes<S extends Row, E, Failure = FailureOf<S>> = 0 extends 1 & S
   ? unknown
   : [Failure] extends [E]
@@ -109,7 +105,6 @@ export function mapError(f: any): any {
   return recover((error) => fail(f(error)));
 }
 
-/** Throws failures, which makes them defects. */
 export const orThrow = <A, S extends Row>(k: Kyoot<A, S>): Kyoot<A, WithoutFail<S>> =>
   recover((error) => {
     throw error;
@@ -121,7 +116,6 @@ export interface RetryPolicy {
   readonly while?: (error: unknown) => boolean;
 }
 
-/** Runs the program again each time it fails. */
 export const retry =
   ({ times, delay = 0, while: again = () => true }: RetryPolicy) =>
   <A, S extends Row>(k: Kyoot<A, S>): Kyoot<A, S | OpsOf<typeof Clock.sleep>> => {

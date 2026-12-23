@@ -20,7 +20,6 @@ const order = Kyoot.gen(function* () {
   return ok ? `bought ${items.join(", ")}` : "cancelled";
 });
 
-/** What is left of a journal after a restart. */
 const restart = (journal: Journal.Entry[]): Journal.Entry[] => JSON.parse(JSON.stringify(journal));
 
 test("a program picks up where it was, and then goes on", () => {
@@ -58,8 +57,6 @@ test("dispose closes the program, and leaves the journal alone", () => {
   assert.deepEqual([closed, journal], [1, []]);
 });
 
-// What a journal remembers.
-
 test("an Error survives a restart, but for its class", () => {
   class Declined extends Error {
     override readonly name = "Declined";
@@ -77,7 +74,6 @@ test("an Error survives a restart, but for its class", () => {
       return yield* Ui.ask("pay");
     } catch (error) {
       const { name, message, code, cause } = error as Declined;
-      // Reporting the error itself checks that a replayed one still counts as the same.
       yield* Report.send(error);
       return [error instanceof Error, name, message, code, (cause as Error).message];
     }
@@ -127,7 +123,6 @@ test("changing a payload or an answer later doesn't change what was recorded", (
   let step = Journal.step(program, journal);
   for (const text of ["a", "b", "c"]) {
     step = pending(step).resume({ text, reads: 0 });
-    // Replayed twice: in memory, and after a restart.
     assert.equal(Journal.step(program, journal).done, step.done);
     journal = restart(journal);
     step = Journal.step(program, journal);
@@ -207,8 +202,6 @@ test("a program is closed if a payload or an answer can't be recorded", () => {
   assert.throws(() => Journal.step(Report.send(unreadable).pipe(closing)), /unreadable/);
   assert.equal(closed, 2);
 });
-
-// When the program has changed.
 
 test("the order of the keys in a payload doesn't matter", () => {
   const journal: Journal.Entry[] = [];

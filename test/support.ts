@@ -1,13 +1,11 @@
 import assert from "node:assert/strict";
 import { effect, Kyoot, op, type EffectOp, type Row } from "../src/index.ts";
 
-/** A step that is waiting for an answer. */
 export const pending = <T extends { readonly done: boolean }>(step: T) => {
   assert.equal(step.done, false);
   return step as Extract<T, { readonly done: false }>;
 };
 
-/** State that lasts for one run. */
 export const makeVar =
   <V>() =>
   <const Name extends string>(name: Name) => {
@@ -39,7 +37,6 @@ export const makeVar =
     return { ...ops, run };
   };
 
-/** Answers an op by collecting what it is sent. */
 export const collect =
   <Key extends string, P, E>(op: EffectOp<Key, P, void, E>) =>
   <A, S extends Row>(k: Kyoot<A, S>) =>
@@ -61,9 +58,7 @@ const scope = effect("scope", {
   >(),
 });
 
-/** Resources that are closed when their scope ends, newest first. */
 export const Resource = {
-  /** `open` runs here, so the handlers around this answer it. */
   acquire: <R>(open: Kyoot<R, any>, close: (resource: R) => unknown): Kyoot<R, any> =>
     scope.acquire({ open, close }) as never,
 

@@ -14,7 +14,6 @@ export const showTime = (ms: number): string => {
   return h > 0 ? `${h}h${String(m).padStart(2, "0")}m${ss}` : `${m}m${ss}`;
 };
 
-/** A value in a few words: `NotFound("k")` rather than `{"_tag":"NotFound","key":"k"}`. */
 export const show = (v: unknown, outer: ReadonlyArray<unknown> = []): string => {
   if (v instanceof Error) return v.message;
   if (outer.includes(v)) return "[Circular]";
@@ -44,7 +43,6 @@ export const showExit = (exit: SimExit<unknown, unknown>): string => {
   }
 };
 
-/** A trace as text, one event per line. With `collapse`, a fiber is named once per run of events. */
 export const format = (
   trace: ReadonlyArray<TraceEvent>,
   options: { readonly collapse?: boolean } = {},

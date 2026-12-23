@@ -1,5 +1,3 @@
-// The simulator itself, whose verdicts everything else relies on: a run can be repeated exactly, time
-// never goes back, and what `shrink` returns is the failure that was found, with no more switches.
 import { Clock, Fail, Fiber, Kyoot } from "../src/index.ts";
 import { shrink } from "../src/sim/explore.ts";
 import { run } from "../src/sim/scheduler.ts";

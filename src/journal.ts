@@ -16,11 +16,9 @@ import { give, giveUp, toStep, type Answer, type AnyStep, type Step } from "./st
 export type Entry = Answer & { readonly key: string; readonly payload: unknown };
 
 export interface Options {
-  /** Whether a program that asks for `now` asks for the same thing as the one that was recorded. */
   readonly same?: (key: string, now: unknown, recorded: unknown) => boolean;
 }
 
-/** The program did something else than it did when the journal was written. */
 export class Diverged extends Error {
   override readonly name = "Diverged";
   readonly index: number;
@@ -37,7 +35,6 @@ export class Diverged extends Error {
 const ask = ({ key, payload }: { readonly key: string; readonly payload: unknown }) =>
   payload === undefined ? `'${key}'` : `'${key}' ${show(payload)}`;
 
-/** Compares as JSON does, except that the order of the keys in an object doesn't matter. */
 const sameJson = (_key: string, now: unknown, recorded: unknown) =>
   canonical(now) === canonical(recorded);
 
@@ -51,10 +48,6 @@ const sortKeys = (_key: string, value: unknown) =>
     ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => (a < b ? -1 : 1)))
     : value;
 
-/**
- * Like `Kyoot.step`, but adds every answer to `journal`. A program that is started with a journal
- * gets the answers in it first, and so ends up where the last one stopped.
- */
 export function step<A, S extends Row>(
   program: Kyoot<A, S>,
   journal: Entry[] = [],
@@ -97,7 +90,6 @@ const replay = (
     }
     return turn;
   } catch (error) {
-    // The caller never gets to see this program, so nobody else can close it.
     return giveUp(machine, error);
   }
 };

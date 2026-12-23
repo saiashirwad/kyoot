@@ -18,12 +18,10 @@ import { FAIL, type FailRow, type Op, type Row, type Without, type WithoutFail }
 
 declare const signature: unique symbol;
 
-/** The signature of an op that hasn't been given a name yet. */
 export interface OpSpec<P, A, E> {
   readonly [signature]?: readonly [payload: P, answer: A, failure: E];
 }
 
-/** An op that sends a P and gets back an A, unless it fails with an E. */
 export function op(): OpSpec<void, void, never>;
 export function op<P, A = void, E = never>(): OpSpec<P, A, E>;
 export function op(): OpSpec<any, any, any> {
@@ -32,22 +30,18 @@ export function op(): OpSpec<any, any, any> {
 
 export interface Resume<A, E = never> {
   (answer: A): Kyoot<never>;
-  /** Runs `program` where the op was performed, and answers with its value or its failure. */
   with(program: Kyoot<A, FailRow<E>>): Kyoot<never>;
 }
 
-/** Handles some of a program's ops. The ones its answers perform go in their place. */
 export type Handler<Handled extends Row, Performed extends Row, B = never> = <A, S extends Row>(
   k: Kyoot<A, S>,
 ) => Kyoot<A | B, Without<S, Handled> | Performed>;
 
-/** An op with a name. Call it to perform it. */
 export interface EffectOp<Key extends string, P, A, E = never> {
   (payload: P): Kyoot<A, Op<Key, P, A, E> | FailRow<E>>;
 
   readonly key: Key;
 
-  /** Answers the op. Performing it again from in here reaches the next handler out. */
   handle<R extends Body<A, E>>(
     answer: (payload: P) => R,
   ): Handler<Op<Key, P, A, E>, WithoutFail<BodyRow<R>>>;
@@ -70,7 +64,6 @@ type NamedOp<Name extends string, Ops, K> = K extends keyof Ops & string
     : never
   : never;
 
-/** Answers for some of an effect's ops. The others stay in the program's row. */
 type Answers<Ops> = {
   readonly [K in keyof Ops]?: Ops[K] extends OpSpec<infer P, infer A, infer E>
     ? (payload: P) => Body<A, E>
@@ -88,7 +81,6 @@ export type Effect<Name extends string, Ops> = {
     ? EffectOp<`${Name}/${K & string}`, P, A, E>
     : never;
 } & {
-  /** Answers several ops at once. Performing any of them from in here reaches the next handler out. */
   handle<Given extends Answers<Ops>>(
     answers: Given & { readonly [K in Exclude<keyof Given, keyof Ops>]: never },
   ): Handler<NamedOp<Name, Ops, keyof Given>, PerformedBy<Given>>;
@@ -96,10 +88,8 @@ export type Effect<Name extends string, Ops> = {
 
 type AsOp<T> = T extends EffectOp<infer Key, infer P, infer A, infer E> ? Op<Key, P, A, E> : never;
 
-/** The row of an op, or of a whole effect, for writing down the type of a program. */
 export type OpsOf<T> = AsOp<T> extends never ? { [K in keyof T]: AsOp<T[K]> }[keyof T] : AsOp<T>;
 
-/** Resumes the op with the answer, or fails it if working out the answer fails. */
 const answering =
   (answer: (payload: any) => unknown): Handlers[string] =>
   (payload, op) => {
@@ -127,10 +117,6 @@ const declare = (key: string) =>
       }),
   });
 
-/**
- * Declares an effect as a group of ops. An op's name, such as `db/get`, is its identity: two
- * declarations with the same names and signatures are the same effect.
- */
 export const effect = <const Name extends string, const Ops extends OpSpecs>(
   name: Name,
   ops: Ops & { readonly handle?: never },

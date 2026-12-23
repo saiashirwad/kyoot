@@ -18,7 +18,6 @@ import { collect } from "./support.ts";
 const Log = effect("log", { write: op<string>() });
 const { write } = Log;
 
-/** Runs a program with each of these seeds. All of them should end the same. */
 const run = <A, S extends Row>(program: Sim.SimProgram<A, S>, seeds = 10) => {
   const results = Array.from({ length: seeds }, (_, seed) => Sim.run(program, { seed }));
   for (const { exit, now } of results) {
@@ -27,7 +26,6 @@ const run = <A, S extends Row>(program: Sim.SimProgram<A, S>, seeds = 10) => {
   return results[0]!;
 };
 
-/** The same, for a program that writes to the log. */
 const logged = <A, S extends Row>(program: Kyoot<A, S>, seeds?: number) => {
   const { exit, now } = run(program.pipe(collect(write)) as Sim.SimProgram<any, never>, seeds);
   assert.ok(exit.ok, Sim.showExit(exit));
@@ -40,8 +38,6 @@ const interrupted = { ok: false, cause: { _tag: "Interrupted" } };
 class Boom {
   readonly _tag = "Boom";
 }
-
-// Handlers.
 
 test("the handlers around a fork answer the fiber, however deep it is", () => {
   const Name = effect("name", { get: op<void, string>() });
@@ -79,8 +75,6 @@ test("a failure of a handler reaches whoever joins the fiber", () => {
   assert.deepEqual(run(recovered).exit, { ok: true, value: -1 });
 });
 
-// Handlers that end the program they are around. That includes the fibers that were forked in it.
-
 const Ask = effect("ask", { name: op<void, string>() });
 const boom = new Error("boom");
 const stopped = Ask.name.control(() => "stopped");
@@ -88,7 +82,6 @@ const throwing = Ask.name.handle((): never => {
   throw boom;
 });
 
-/** Work that takes 5ms to clean up. */
 const guarded = <A, S extends Row>(name: string, k: Kyoot<A, S>) =>
   k.pipe(Kyoot.ensuring(() => Clock.sleep(5).flatMap(() => write(`${name} cleaned up`))));
 
@@ -158,7 +151,6 @@ test("a fiber can't outlive a control that it was forked in, but it can outlive 
 });
 
 test("ending a program waits for the cleanup that is running in it", () => {
-  /** Another fiber ends the program after 2ms, when this is cleaning up already. */
   const endedLate = <A, S extends Row>(main: Kyoot<A, S>) =>
     Fiber.fork(Clock.sleep(2).flatMap(() => Ask.name()))
       .flatMap(() => guarded("main", main))
@@ -243,8 +235,6 @@ test("it is the nearest handler that ends its program, also if there are two of 
   assert.deepEqual(run(program).exit, { ok: true, value: "caught boom" });
 });
 
-// How fibers end.
-
 test("join ends the way the fiber did, and wait tells how that was", () => {
   const oops = new Error("oops");
   const failing = Fail.fail(new Boom());
@@ -307,8 +297,6 @@ test("a fiber ends the way Fail.run would say, even if its cleanup fails or stop
   const stopped = failing(() => Stop.now()).pipe(Stop.now.control(() => "stopped"));
   assert.deepEqual(run(stopped).exit, { ok: true, value: "stopped" });
 });
-
-// Interrupting.
 
 test("interrupt waits for the cleanup, which can take its time", () => {
   const { value, log, now } = logged(
@@ -481,7 +469,6 @@ test("an interrupt waits for all of the cleanup that is running, and for nothing
       }),
     );
   const log = ["first cleaned up", "second cleaned up"];
-  // This is in the cleanup of a part of the cleanup.
   const during = interruptedAt(7);
   assert.deepEqual([during.value, during.log], [[interrupted, 20], log]);
   const after = interruptedAt(25);
@@ -518,8 +505,6 @@ test("cleanup that is already running finishes before an interrupt", () => {
     assert.deepEqual(log, ["release", "released", "outer"], name);
   }
 });
-
-// Several at once.
 
 test("all collects the values in order, and runs as many at a time as it may", () => {
   const program = (concurrency?: number) =>

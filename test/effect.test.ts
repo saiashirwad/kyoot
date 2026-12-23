@@ -8,8 +8,6 @@ import { collect, Resource } from "./support.ts";
 const Web = effect("web", { fetch: op<string, string>(), size: op<string, number>() });
 const Log = effect("log", { write: op<string>() });
 
-// Declaring and handling.
-
 test("a group handles its ops, and leaves out the ones it isn't given", () => {
   const Store = effect("store", {
     get: op<string, number>(),
@@ -150,8 +148,6 @@ test("a declared failure lands at the op, where the program can catch it", () =>
   ]);
 });
 
-// Which handler an op goes to.
-
 const { is: who } = effect("who", { is: op<void, string>() });
 const named = (name: string) => who.handle(() => name);
 const Relay = effect("relay", { left: op<void, string>(), right: op<void, string>() });
@@ -217,8 +213,6 @@ test("the example: a cache answers what it can, and starts empty on every run", 
   assert.equal(Kyoot.runSync(program), 43);
   assert.deepEqual(log, ["get visits", "get visits"]);
 });
-
-// Control: deciding whether the program goes on.
 
 const { roll } = effect("dice", { roll: op<string, number>() });
 const stale = /resume used outside the operation it answers/;

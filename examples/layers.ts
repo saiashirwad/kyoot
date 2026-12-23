@@ -1,5 +1,3 @@
-// Handlers stack. An op performed inside its own handler goes to the next handler out, so a cache is
-// a layer over any store, and a log of what reaches the store is a layer in between.
 import { effect, Kyoot, op, type Row } from "kyoot";
 
 const Db = effect("db", {

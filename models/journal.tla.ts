@@ -1,4 +1,3 @@
-// A host answers, crashes and restarts, against the REAL src/journal.ts.
 import { effect, Fail, Kyoot, op } from "../src/index.ts";
 import * as Journal from "../src/journal.ts";
 
@@ -18,8 +17,8 @@ const make = (log: string[]) =>
     }
   }).pipe(Fail.run);
 
-let saved = "[]"; // what is on disk
-let seen = ""; // what the live run showed after its last answer
+let saved = "[]";
+let seen = "";
 let answers = 0;
 
 const view = (f: () => any) => {

@@ -48,8 +48,6 @@ type Ping = Op<"db/ping", void, void>;
 type Write = Op<"log/write", string, void>;
 type Sleep = Op<"clock/sleep", number, void>;
 
-// Performing an op adds it to the row, and handling it takes it out.
-
 const copy = Kyoot.gen(function* () {
   const value = yield* Db.get("a");
   yield* Db.set({ key: "b", value });
@@ -92,8 +90,6 @@ Kyoot.gen(function* () {
 type _bareRow = Kyoot<number, NotFound>;
 const _widens: Kyoot<number, Get | FailOp<NotFound>> = Kyoot.succeed(1);
 
-// Handlers.
-
 const gets = copy.pipe(Db.get.handle((key) => key.length));
 type _gets = Expect<Equal<typeof gets, Kyoot<boolean, Set>>>;
 const layered = copy.pipe(Db.get.handle((key) => (key === "hot" ? 1 : Db.get(key))));
@@ -128,8 +124,6 @@ Plan.make.handle(() => Kyoot.succeed(Kyoot.succeed(5)));
 Plan.make.handle(() => Kyoot.succeed(5));
 Plan.any.handle(() => 5);
 
-// Groups.
-
 // @ts-expect-error db has no op called gett
 Db.handle({ get: () => 1, gett: () => 1 });
 // @ts-expect-error db/get answers with a number
@@ -138,8 +132,6 @@ Db.handle({ get: () => "one" });
 Db.handle({ get: () => Fail.fail("down") });
 // @ts-expect-error the group's own `handle` has that name
 effect("bad", { handle: op() });
-
-// Names. An op that is declared twice is the same op, unless the declarations disagree.
 
 const Low = effect("pick", { one: op<"low", 1>() });
 const High = effect("pick", { one: op<"high", string>() });
@@ -153,8 +145,6 @@ const picked = picks.pipe(
 // @ts-expect-error whichever handler is innermost would be given both
 Kyoot.runSync(picked);
 
-// Control.
-
 const stopped = copy.pipe(Db.get.control(() => "stopped" as const));
 type _stopped = Expect<Equal<typeof stopped, Kyoot<boolean | "stopped", Set>>>;
 const failed = copy.pipe(Db.get.control(() => Fail.fail(new Denied())));
@@ -166,8 +156,6 @@ Db.find.control((_, resume) => resume.with(Fail.fail(new Denied())));
 Db.find.control((_, resume) => resume.with(Log.write("x").map(() => 1)));
 // @ts-expect-error db/get is answered with a number
 Db.get.control((_, resume: Resume<string>) => resume("one"));
-
-// Failures. In a pipe, a callback is given the error the program fails with.
 
 const lookup = Kyoot.gen(function* () {
   const value = yield* Db.find("a");
@@ -197,7 +185,6 @@ lookup.pipe(Fail.mapError((error: NotFound) => error.key));
 // @ts-expect-error NotFound has a string for a key
 lookup.pipe(Fail.catchTag("NotFound", (e: { _tag: "NotFound"; key: number }) => e.key));
 
-// On its own a callback says what it takes, and that is checked where it is used.
 const orKey = Fail.catchAll((error: NotFound) => error.key);
 const _key: string | number = Kyoot.runSync(
   Db.find("a").pipe(
@@ -208,13 +195,10 @@ const _key: string | number = Kyoot.runSync(
 // @ts-expect-error the program also fails with Denied
 lookup.pipe(orKey);
 
-// Wrappers for programs whose row isn't known yet.
 const withDb = <A, S extends Row>(k: Kyoot<A, S>) =>
   k.pipe(Db.handle({ get: () => 1, set: () => {} }));
 const orNull = <A, S extends Row>(k: Kyoot<A, S>) => k.pipe(Fail.catchAll(() => null));
 const _wrapped: boolean | null = Kyoot.runSync(copy.pipe(withDb, orNull));
-
-// Fibers.
 
 const forked = Fiber.fork(lookup.flatMap((n) => Log.write(`${n}`).map(() => n)));
 type Fork = OpsOf<typeof FiberOps.fork>;
@@ -241,8 +225,6 @@ type _timed = Expect<
   Equal<Exclude<RowOf<typeof timed>, OpsOf<typeof FiberOps>>, Get | Sleep | FailOp<Timeout>>
 >;
 
-// Stepping. The key tells which op is waiting, and so what it sent and what it takes.
-
 for (const step of [Kyoot.step(Db.find("a").flatMap(() => Db.get("b"))), Journal.step(copy)]) {
   if (step.done) continue;
   type _cancelled = Expect<
@@ -255,7 +237,6 @@ for (const step of [Kyoot.step(Db.find("a").flatMap(() => Db.get("b"))), Journal
       // @ts-expect-error db/find doesn't declare this failure
       step.fail(new Denied());
       const next = step.resume(1);
-      // The ops that are left are still in reach.
       if (!next.done && next.key === "db/get") next.resume(2);
       break;
     }
@@ -279,9 +260,6 @@ for (const step of [Kyoot.step(Db.find("a").flatMap(() => Db.get("b"))), Journal
     }
   }
 }
-
-// The simulator answers fibers, time and randomness, and collects failures. It needs handlers for
-// the rest.
 
 const simulated = Sim.run(joined.pipe(Log.write.handle(() => {})), { seed: 1 });
 type _simulated = Expect<Equal<typeof simulated.exit, Sim.SimExit<number, NotFound | Denied>>>;

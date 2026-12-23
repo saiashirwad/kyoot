@@ -1,7 +1,3 @@
-/**
- * One operation: its name, what it sends, what it gets back, and how it can fail. A row is a union
- * of these. It is the part of a program's type that says which effects it performs.
- */
 export interface Op<Key extends string, out P, in A, in E = never> {
   readonly key: Key;
   readonly payload: P;
@@ -17,12 +13,10 @@ export const FAIL = "fail";
 export type FailOp<E> = Op<typeof FAIL, E, never>;
 export type AnyEffect = Op<`${string}/${string}`, unknown, never>;
 
-/** The row of something that can fail with E, which is empty if E is `never`. */
 export type FailRow<E> = [E] extends [never] ? never : FailOp<E>;
 export type FailureOf<S extends Row> = S extends FailOp<infer E> ? E : never;
 export type WithoutFail<S extends Row> = Exclude<S, FailOp<unknown>>;
 
-/** `unknown` if the row holds nothing but `Allowed`, else an error that names the rest. */
 export type Only<S extends Row, Allowed extends Row = never> = [Exclude<S, Allowed>] extends [never]
   ? unknown
   : { readonly "unhandled effects": Exclude<S, Allowed>["key"] };

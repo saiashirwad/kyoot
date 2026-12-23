@@ -18,7 +18,6 @@ const effectOf = (op: number) => `e${Math.floor(op / PER_EFFECT)}`;
 const moduleOf = (program: number) => `m${Math.floor(program / PER_MODULE)}`;
 const perform = (op: number) => `x += yield* ${effectOf(op)}.op${op}(x);`;
 
-/** `programs` programs that perform three of `ops` ops each, and run up to `nested` earlier ones. */
 const application = (programs: number, ops: number, nested: number, main: string) => {
   const effects = range(ops / PER_EFFECT).map((e) => `e${e}`);
   const members = (e: number, text: (op: number) => string) =>

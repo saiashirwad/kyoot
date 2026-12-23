@@ -1,5 +1,3 @@
-// Forking a program and joining it right away is the same as running it: for every small program,
-// and not only for random ones. An `outer` around an `inner` around a `leaf`, with a `cleanup`.
 import { effect, Fail, Fiber, Kyoot, op } from "../src/index.ts";
 import { run } from "../src/sim/scheduler.ts";
 

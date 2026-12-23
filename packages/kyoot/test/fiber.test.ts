@@ -208,6 +208,35 @@ test("a fiber that was interrupted doesn't end anything but itself", () => {
   assert.deepEqual(value, interrupted);
 });
 
+test("a fiber that stopped stays that way, even if another one ends its program right after", () => {
+  const stops = (log: string[]) =>
+    Kyoot.gen(function* () {
+      const gone = yield* Fiber.fork(Clock.sleep(1));
+      yield* Fiber.interrupt(gone);
+      yield* Kyoot.gen(function* () {
+        yield* Fiber.fork(Ask.name());
+        yield* Fiber.join(gone);
+      }).pipe(stopped);
+      log.push("went on");
+      yield* Clock.sleep(1_000);
+    });
+  const ends = new Set<string>();
+  for (let seed = 0; seed < 200; seed++) {
+    const log: string[] = [];
+    const { exit } = Sim.run(stops(log), { seed });
+    ends.add(Sim.showExit(exit));
+    assert.deepEqual(log, exit.ok ? ["went on"] : [], `seed ${seed}`);
+
+    const program = Kyoot.gen(function* () {
+      const f = yield* Fiber.fork(stops([]));
+      yield* Clock.sleep(1);
+      yield* Fiber.interrupt(f);
+    });
+    assert.equal(Sim.run(program, { seed }).now, 1, `interrupted at once, seed ${seed}`);
+  }
+  assert.deepEqual([...ends].sort(), ["interrupted", "ok"]);
+});
+
 test("it is the nearest handler that ends its program, also if there are two of the same", () => {
   const between = Kyoot.catchDefect((error) => `caught ${(error as Error).message}`);
   const program = Fiber.fork(Ask.name()).flatMap(Fiber.join).pipe(throwing, between, throwing);
@@ -503,6 +532,7 @@ test("all collects the values in order, and runs as many at a time as it may", (
     [2, 30],
     [1, 60],
     [0, 60],
+    [Number.NaN, 60],
   ] as const) {
     const result = run(program(concurrency));
     assert.deepEqual([result.exit, result.now], [{ ok: true, value: [30, 10, 20] }, now]);

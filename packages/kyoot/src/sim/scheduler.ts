@@ -3,7 +3,7 @@ import type { OpsOf } from "../effect.ts";
 import * as Fail from "../fail.ts";
 import type { Exit, Interrupted } from "../fail.ts";
 import type { Fiber, FiberExit, FiberOps } from "../fiber.ts";
-import { CANCEL, Machine, type MachineOps, type Place, type Scope, type Turn } from "../machine.ts";
+import { Machine, type MachineOps, type Place, type Scope } from "../machine.ts";
 import { install, Raise, raise, succeed, type AnyKyoot, type Kyoot } from "../program.ts";
 import type { Random } from "../random.ts";
 import type { FailOp, FailureOf, Only, Row } from "../row.ts";
@@ -52,14 +52,12 @@ interface FiberState {
   /** Where its parent forked it. */
   readonly place: Place;
   readonly children: FiberState[];
-  /** What it does with its next turn. */
-  next: () => Turn<Exit<unknown, unknown>>;
   /** When it wakes up, if it is asleep. */
   until: number | undefined;
   /** The fibers it waits for, if any. One of them ending may be what it needs. */
   waiting: { readonly on: ReadonlyArray<FiberState>; readonly check: () => void } | undefined;
-  /** It was interrupted, or has nothing left to interrupt. */
-  stopping: boolean;
+  /** It has nothing left to interrupt, and only waits for its children to end. */
+  ending: boolean;
   exit: FiberExit | undefined;
 }
 
@@ -86,16 +84,17 @@ export function run<A, S extends Row>(
   const log = (f: FiberState, what: string) =>
     trace.push({ time: now, fiber: f.handle.name, what });
 
-  /** Puts `f` in line for a turn, whatever it was waiting for. */
-  const enqueue = (f: FiberState, next: FiberState["next"]) => {
-    f.next = next;
+  /** Puts `f` in line for a turn, whatever it was waiting for. Its machine knows what it does then. */
+  const enqueue = (f: FiberState) => {
     f.until = undefined;
     f.waiting = undefined;
     runnable.add(f);
   };
 
-  const resume = (f: FiberState, value: unknown) =>
-    enqueue(f, () => f.machine.resume(succeed(value)));
+  const resume = (f: FiberState, value: unknown) => {
+    f.machine.put(succeed(value));
+    enqueue(f);
+  };
 
   const spawn = (
     program: AnyKyoot,
@@ -112,10 +111,9 @@ export function run<A, S extends Row>(
       parent,
       place,
       children: [],
-      next: () => machine.go(),
       until: undefined,
       waiting: undefined,
-      stopping: false,
+      ending: false,
       exit: undefined,
     };
     fibers.push(f);
@@ -145,15 +143,13 @@ export function run<A, S extends Row>(
     const others = targets.filter((other) => other !== f);
     wait(f, others, () => others.every(hasEnded), then);
     for (const target of targets) {
-      if (target.stopping) continue;
-      target.stopping = true;
-      if (target.machine.sendTo(CANCEL)) resume(target, undefined);
+      if (!target.ending && target.machine.interrupt()) enqueue(target);
     }
   };
 
   /** Ends `f`, once the fibers it leaves behind have been stopped. */
   const finish = (f: FiberState, exit: () => FiberExit) => {
-    f.stopping = true;
+    f.ending = true;
     stop(f, f.children, () => {
       f.exit = exit();
       ended.push(f);
@@ -204,13 +200,11 @@ export function run<A, S extends Row>(
           if (!parent.machine.has(scope)) {
             return then instanceof Raise ? Fail.Exit.defect(then.error) : INTERRUPTED;
           }
-          if (parent.machine.sendTo(scope.exit(then), f.place)) resume(parent, undefined);
+          if (parent.machine.sendTo(scope.exit(then), f.place)) enqueue(parent);
           return INTERRUPTED;
         });
       }
       case "fiber/stop":
-        f.stopping = true;
-        return enqueue(f, () => f.machine.cancel());
       case "fiber/yieldNow":
         return resume(f, undefined);
       case "clock/sleep": {
@@ -235,27 +229,28 @@ export function run<A, S extends Row>(
 
   const advance = (f: FiberState) => {
     runnable.delete(f);
-    const turn = f.next();
+    const last = f.machine.turn;
+    if (last?.outcome === "preempted") {
+      // Logged now that it runs: until here, other fibers went first, or could interrupt this one.
+      const { key, payload } = last;
+      log(f, payload === undefined ? key : `${key} ${show(payload)}`);
+    }
+    const turn = f.machine.go();
     switch (turn.outcome) {
       case "done": {
-        const exit = f.stopping ? INTERRUPTED : turn.value;
+        const exit = f.machine.cancelled ? INTERRUPTED : turn.value;
         return finish(f, () => exit);
       }
       case "threw":
         return finish(f, () => Fail.Exit.defect(turn.error));
-      case "preempted": {
-        const { key, payload } = turn;
-        return enqueue(f, () => {
-          // Logged when it runs: until then, other fibers go first, or this one is interrupted.
-          log(f, payload === undefined ? key : `${key} ${show(payload)}`);
-          return f.machine.go();
-        });
-      }
+      case "preempted":
+        return enqueue(f);
       case "suspended":
         try {
           return answer(f, turn as unknown as SimOps | MachineOps);
         } catch (error) {
-          return enqueue(f, () => f.machine.resume(raise(error)));
+          f.machine.put(raise(error));
+          return enqueue(f);
         }
     }
   };

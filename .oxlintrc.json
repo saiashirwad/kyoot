@@ -12,6 +12,10 @@
     {
       "files": ["**/*.test-d.ts"],
       "rules": { "no-unused-vars": "off" }
+    },
+    {
+      "files": ["**/*.tla.ts"],
+      "rules": { "no-unassigned-vars": "off", "no-self-assign": "off" }
     }
   ],
   "ignorePatterns": ["node_modules"]

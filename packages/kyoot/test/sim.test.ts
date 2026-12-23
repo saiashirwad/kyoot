@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import * as Tickets from "../examples/tickets.ts";
 import { Clock, effect, Fail, Fiber, Kyoot, op, Random } from "../src/index.ts";
+import { showTime } from "../src/sim/format.ts";
 import * as Sim from "../src/sim/index.ts";
 import {
   cacheIsFresh,
@@ -113,6 +114,11 @@ test("a sleep of no time, or of NaN, wakes up at once", () => {
     );
     assert.deepEqual(exit, { ok: true, value: 0 });
   }
+});
+
+test("a time is rounded before it is split up, so it never has 60 seconds", () => {
+  const times = [0.5, 1_500, 59_999.9999, 119_999.9999, 3_599_999.9999];
+  assert.deepEqual(times.map(showTime), ["0.5ms", "1.5s", "1m00s", "2m00s", "1h00m00s"]);
 });
 
 test("the seed also decides what is random", () => {

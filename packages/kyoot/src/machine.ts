@@ -136,13 +136,20 @@ export class CleaningUp implements Frame {
   }
 }
 
-/** Runs one program, up to the next point where a driver has a say. */
+/**
+ * Runs one program, up to the next point where a driver has a say. What the program does after that
+ * is in here and nowhere else. A way out is on the stack from the moment it is chosen, so whatever
+ * happens before the program's next turn can't undo it.
+ */
 export class Machine<A = unknown> implements Disposable {
   readonly stack: Frame[] = [];
   scope: Scope | undefined;
   cleanup: CleaningUp | undefined;
+  /** It was interrupted, or stopped itself. It may still be cleaning up. */
+  cancelled = false;
+  /** Where it stopped, until it is told how to go on. */
+  turn: Turn<A> | undefined;
   private current: Program;
-  private turn: Turn<A> | undefined;
   private readonly preempt: boolean;
   private pastOp = false;
 
@@ -153,16 +160,22 @@ export class Machine<A = unknown> implements Disposable {
 
   // For drivers.
 
-  /** Starts the program, or lets it past the op it was preempted at. */
+  /** Starts the program, or goes on with it. If it was preempted at an op, this lets it past that. */
   go(): Turn<A> {
-    this.pastOp = true;
+    this.pastOp = this.turn?.outcome === "preempted";
     return this.run();
   }
 
-  /** Puts `program` in the place of the op the machine is suspended at. */
-  resume(program: unknown): Turn<A> {
+  /** Puts `program` in the place of the op the machine stopped at, for when it goes on. */
+  put(program: unknown): void {
+    this.turn = undefined;
     this.current = program as Program;
-    return this.run();
+  }
+
+  /** Puts `program` in the place of the op the machine is suspended at, and goes on. */
+  resume(program: unknown): Turn<A> {
+    this.put(program);
+    return this.go();
   }
 
   /** Abandons the program and runs its cleanup. Cleanup that was already running is cut short. */
@@ -170,10 +183,17 @@ export class Machine<A = unknown> implements Disposable {
     return this.resume(new Program((m) => m.unwind(CANCEL)));
   }
 
+  /** Like `sendTo`, to stop the program. Doing that again changes nothing. */
+  interrupt(): boolean {
+    if (this.cancelled) return false;
+    this.cancelled = true;
+    return this.sendTo(CANCEL);
+  }
+
   /**
    * Has the program take an exit that another fiber chose, which was forked at `place`. If it is in
    * the middle of cleanup, then it finishes that first, unless the other fiber is a part of that.
-   * Returns whether it can leave right away, which it does when it is resumed.
+   * Returns whether it can leave right away, which it does when it goes on.
    */
   sendTo(exit: Exit, place?: Place): boolean {
     let busy: CleaningUp | undefined;
@@ -182,6 +202,7 @@ export class Machine<A = unknown> implements Disposable {
     }
     if (busy === undefined) {
       this.startCleanup(exit);
+      this.put(succeed(undefined));
       return true;
     }
     if (exit.final || exit.index < busy.exit.index) {
@@ -289,7 +310,11 @@ export class Machine<A = unknown> implements Disposable {
   halt(): unknown {
     let leaving = this.cleanup;
     while (leaving?.exit.index === Infinity) leaving = leaving.outer;
-    return leaving === undefined ? perform("fiber/stop", undefined) : this.unwind(leaving.exit);
+    if (leaving !== undefined) return this.unwind(leaving.exit);
+    // The driver hears about it, but by then it is already on its way out.
+    this.cancelled = true;
+    this.startCleanup(CANCEL);
+    return perform("fiber/stop", undefined);
   }
 
   private startCleanup(exit: Exit): void {

@@ -3,6 +3,8 @@ import type { SimExit, TraceEvent } from "./scheduler.ts";
 
 export const showTime = (ms: number): string => {
   if (ms < 1_000) return `${ms}ms`;
+  // Before it is split up, or what is left of a minute could round to 60 seconds.
+  ms = Math.round(ms);
   if (ms < 60_000) return `${+(ms / 1_000).toFixed(3)}s`;
   const h = Math.floor(ms / 3_600_000);
   const m = Math.floor((ms % 3_600_000) / 60_000);

@@ -3,7 +3,7 @@
 [TLA-ts](https://tla-ts.com) runs the real source through every schedule, or every input, of these small programs.
 
 ```sh
-pnpm -F kyoot verify   # 15 minutes or more
+pnpm verify   # 15 minutes or more
 ```
 
 | Model     | What has to hold                                                             |

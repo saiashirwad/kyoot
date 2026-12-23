@@ -346,7 +346,7 @@ else
 | Cost     | About 0.1 µs for an op that a handler answers, on an M5                                                |
 
 ```text
-packages/kyoot/src
+src
 ├── program.ts      # what a program is
 ├── effect.ts       # ops and handlers
 ├── row.ts          # the types that keep track of them
@@ -376,12 +376,12 @@ Requires Node 22.18 or newer, and pnpm.
 
 ```sh
 pnpm install
-node packages/kyoot/examples/tickets.ts
+node examples/tickets.ts
 pnpm check   # format, lint, types and tests
 ```
 
 ```text
-packages/kyoot/examples
+examples
 ├── tickets.ts    # the race for the last ticket, with a payment, and the fix
 ├── journal.ts    # an order that survives between requests
 ├── step.ts       # a checkout that runs on events

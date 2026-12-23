@@ -1,15 +1,24 @@
 {
-  "name": "kyoot-workspace",
+  "name": "kyoot",
+  "version": "0.1.0",
   "private": true,
+  "description": "A minimal TypeScript core for the Kyo effect model",
+  "license": "MIT",
   "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./sim": "./src/sim/index.ts",
+    "./journal": "./src/journal.ts"
+  },
   "scripts": {
     "format": "oxfmt --write .",
     "format:check": "oxfmt --check .",
     "lint": "oxlint",
-    "typecheck": "pnpm -r typecheck",
-    "test": "pnpm -r test",
+    "typecheck": "tsc",
+    "test": "node --test test/*.test.ts",
     "check": "pnpm format:check && pnpm lint && pnpm typecheck && pnpm test",
-    "bench:types": "pnpm -F kyoot bench:types"
+    "verify": "pnpm dlx tla@0.0.24 \"models/*.tla.ts\" -noTE -workers 1",
+    "bench:types": "node bench/types.ts"
   },
   "devDependencies": {
     "@types/node": "^26.1.2",

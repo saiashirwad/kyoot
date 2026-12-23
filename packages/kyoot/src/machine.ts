@@ -183,9 +183,10 @@ export class Machine<A = unknown> implements Disposable {
     return this.resume(new Program((m) => m.unwind(CANCEL)));
   }
 
-  /** Like `sendTo`, to stop the program. Doing that again changes nothing. */
+  /** Like `sendTo`, to stop the program. If it was stopped before, or is over, this changes nothing. */
   interrupt(): boolean {
-    if (this.cancelled) return false;
+    const over = this.turn?.outcome === "done" || this.turn?.outcome === "threw";
+    if (this.cancelled || over) return false;
     this.cancelled = true;
     return this.sendTo(CANCEL);
   }

@@ -8,9 +8,10 @@ import { give, giveUp, toStep, type Answer, type AnyStep, type Step } from "./st
 /**
  * What a program asked for, and the answer it got.
  *
- * Arrays and plain objects are copied on the way in and out, so changing a payload or an answer
- * afterwards can't rewrite what was recorded. Errors in answers are stored as data, so they survive
- * JSON: a replayed one keeps its name, message, stack, cause and fields, but not its class.
+ * Arrays and plain objects are copied on the way in and out. The program, its host and the journal
+ * each have their own, so changing a payload or an answer afterwards has no effect on the others.
+ * Errors in answers are stored as data, so they survive JSON: a replayed one keeps its name, message,
+ * stack, cause and fields, but not its class.
  */
 export type Entry = Answer & { readonly key: string; readonly payload: unknown };
 
@@ -36,8 +37,19 @@ export class Diverged extends Error {
 const ask = ({ key, payload }: { readonly key: string; readonly payload: unknown }) =>
   payload === undefined ? `'${key}'` : `'${key}' ${show(payload)}`;
 
+/** Compares as JSON does, except that the order of the keys in an object doesn't matter. */
 const sameJson = (_key: string, now: unknown, recorded: unknown) =>
-  stringify(now) === stringify(recorded);
+  canonical(now) === canonical(recorded);
+
+const canonical = (value: unknown): string | undefined => {
+  const json = stringify(value);
+  return json === undefined ? undefined : JSON.stringify(JSON.parse(json), sortKeys);
+};
+
+const sortKeys = (_key: string, value: unknown) =>
+  typeof value === "object" && value !== null && !Array.isArray(value)
+    ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => (a < b ? -1 : 1)))
+    : value;
 
 /**
  * Like `Kyoot.step`, but adds every answer to `journal`. A program that is started with a journal
@@ -49,12 +61,22 @@ export function step<A, S extends Row>(
   { same = sameJson }: Options = {},
 ): Step<A, S> {
   const machine = new Machine(program as AnyKyoot);
+  /** If something can't be copied, then it can't go on, and nobody is left who can close it. */
+  const orClose = <T>(copy: () => T): T => {
+    try {
+      return copy();
+    } catch (error) {
+      return giveUp(machine, error);
+    }
+  };
   const next = (turn: Turn): AnyStep => {
-    // Copied now: the host holds the same payload, and may change it before it answers.
-    const asked = "payload" in turn && { key: turn.key, payload: copyOf(turn.payload) };
-    return toStep(machine, turn, (answer) => {
-      journal.push({ ...asked, ...(toData(answer) as object) } as Entry);
-      return next(give(machine, answer));
+    if (!("payload" in turn)) return toStep(machine, turn, next as never);
+    const { key } = turn;
+    const [payload, shown] = orClose(() => [copyOf(turn.payload), copyOf(turn.payload)]);
+    return toStep(machine, { ...turn, payload: shown }, (answer) => {
+      const [entry, given] = orClose(() => [toData(answer) as object, copyOf(answer) as Answer]);
+      journal.push({ key, payload, ...entry } as Entry);
+      return next(give(machine, given));
     });
   };
   return next(replay(machine, journal, same)) as Step<A, S>;

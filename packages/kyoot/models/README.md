@@ -3,7 +3,7 @@
 [TLA-ts](https://tla-ts.com) runs the real source through every schedule, or every input, of these small programs.
 
 ```sh
-pnpm -F kyoot verify   # a few minutes
+pnpm -F kyoot verify   # 15 minutes or more
 ```
 
 | Model     | What has to hold                                                             |
@@ -12,6 +12,10 @@ pnpm -F kyoot verify   # a few minutes
 | `mix`     | Two fibers in a `control` always end, and clean up once                      |
 | `tickets` | `buyTicketSafely` sells the last ticket once                                 |
 | `journal` | A restart ends up where the program was                                      |
+| `host`    | The same, for a host that changes what it was given and what it gave         |
+| `laws`    | Forking a program and joining it right away is the same as running it        |
+| `losers`  | `race`, `all` and `timeout` return after whoever lost has cleaned up         |
+| `sim`     | A run can be repeated, and `shrink` returns the failure that was found       |
 | `all`     | `Fiber.all` gives every value in order, whatever the concurrency             |
 | `time`    | `showTime` never shows 60 seconds                                            |
 

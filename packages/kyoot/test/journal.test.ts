@@ -162,7 +162,60 @@ test("an answer may contain the same thing twice, or itself", () => {
   assert.ok(errors[0] instanceof Error && errors[0] === errors[1] && self === replayed.value);
 });
 
+test("the program, its host and the journal don't share anything that can change", () => {
+  const program = Kyoot.gen(function* () {
+    const sent = { n: 1 };
+    const got = yield* Host.ask().flatMap((got) => Report.send(sent).map(() => got));
+    yield* Report.send("end");
+    return [sent.n, got.n];
+  });
+  const journal: Journal.Entry[] = [];
+  const answer = { n: 1 };
+  const report = pending(pending(Journal.step(program, journal)).resume(answer as never));
+  answer.n = 9;
+  (report.payload as { n: number }).n = 9;
+  const live = pending(report.resume(undefined as never)).resume(undefined as never);
+  assert.deepEqual(live, { done: true, value: [1, 1] });
+  assert.deepEqual(Journal.step(program, restart(journal)), live);
+});
+
+test("an answer that looks like a stored Error is still what it was", () => {
+  const inner = { "kyoot/error": null, fields: { n: 1 } };
+  const error = Object.assign(new Error("odd"), { "kyoot/error": inner });
+  for (const answer of [inner, { "kyoot/error": { name: "X" }, inner }, { inner }]) {
+    const journal: Journal.Entry[] = [];
+    pending(Journal.step(Host.ask(), journal)).resume(answer);
+    assert.deepEqual(Journal.step(Host.ask(), restart(journal)), { done: true, value: answer });
+  }
+  const journal: Journal.Entry[] = [];
+  pending(Journal.step(Host.ask(), journal)).resume(error);
+  const replayed = Journal.step(Host.ask(), restart(journal));
+  assert.ok(replayed.done && replayed.value instanceof Error);
+  assert.deepEqual(replayed.value["kyoot/error" as never], inner);
+});
+
+test("a program is closed if a payload or an answer can't be recorded", () => {
+  let closed = 0;
+  const unreadable = {
+    get n(): number {
+      throw new Error("unreadable");
+    },
+  };
+  const closing = Kyoot.ensuring(() => closed++);
+  const step = pending(Journal.step(Host.ask().pipe(closing)));
+  assert.throws(() => step.resume(unreadable), /unreadable/);
+  assert.throws(() => Journal.step(Report.send(unreadable).pipe(closing)), /unreadable/);
+  assert.equal(closed, 2);
+});
+
 // When the program has changed.
+
+test("the order of the keys in a payload doesn't matter", () => {
+  const journal: Journal.Entry[] = [];
+  pending(Journal.step(Report.send({ a: 1, b: { c: 2, d: 3 } }), journal)).resume();
+  const reordered = Journal.step(Report.send({ b: { d: 3, c: 2 }, a: 1 }), restart(journal));
+  assert.equal(reordered.done, true);
+});
 
 const diverges = (program: Kyoot<unknown, any>, journal: Journal.Entry[], message: string) => {
   assert.throws(() => Journal.step(program, journal), { name: "Diverged", message });

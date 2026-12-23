@@ -116,6 +116,13 @@ test("a sleep of no time, or of NaN, wakes up at once", () => {
   }
 });
 
+test("a sleep without an end never wakes up, and is a deadlock if nothing else can happen", () => {
+  const { exit, now } = Sim.run(Clock.sleep(Infinity), { seed: 0 });
+  assert.deepEqual([Sim.showExit(exit), now], ["deadlock (main sleeps forever)", 0]);
+  const race = Fiber.race([Clock.sleep(Infinity), Clock.sleep(5).map(() => "won")]);
+  assert.deepEqual(Sim.run(race, { seed: 0 }).exit, { ok: true, value: "won" });
+});
+
 test("a time is rounded before it is split up, so it never has 60 seconds", () => {
   const times = [0.5, 1_500, 59_999.9999, 119_999.9999, 3_599_999.9999];
   assert.deepEqual(times.map(showTime), ["0.5ms", "1.5s", "1m00s", "2m00s", "1h00m00s"]);
@@ -371,6 +378,24 @@ test("shrinks a run to as few switches as its bug takes", () => {
       if (!check(found)) left.push(Sim.shrink(three, found, { check }).preemptions);
     }
     assert.deepEqual(new Set(left), new Set([switches]));
+  }
+});
+
+test("shrinking doesn't take a run that it cut short itself for the failure", () => {
+  const program = Kyoot.gen(function* () {
+    let flag = false;
+    const spins = Kyoot.gen(function* () {
+      while (!flag) yield* Fiber.yieldNow();
+      return yield* Fail.fail("found it");
+    });
+    const sets = Fiber.yieldNow().map(() => {
+      flag = true;
+    });
+    yield* Fiber.all([spins, sets]);
+  });
+  for (let seed = 0; seed < 50; seed++) {
+    const shrunk = Sim.shrink(program, Sim.run(program, { seed }));
+    assert.equal(Sim.showExit(shrunk.exit), 'fail "found it"', `seed ${seed}`);
   }
 });
 

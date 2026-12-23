@@ -44,7 +44,16 @@ interface ErrorData {
   readonly fields: object;
 }
 
-const isErrorData = (value: object): value is ErrorData => ERROR in value;
+/** A plain object that looks like an ErrorData, but isn't one: `fields` are its own properties. */
+interface LookalikeData {
+  readonly [ERROR]: null;
+  readonly fields: object;
+}
+
+const isData = (value: object): value is ErrorData | LookalikeData => ERROR in value;
+
+const mapFields = (fields: object, walk: (value: unknown) => unknown) =>
+  Object.fromEntries(Object.entries(fields).map(([key, v]) => [key, walk(v)]));
 
 const storable = (value: unknown) => {
   try {
@@ -56,7 +65,11 @@ const storable = (value: unknown) => {
 };
 
 const errorToData: Swap = (value, walk) => {
-  if (!(value instanceof Error)) return value;
+  if (!(value instanceof Error)) {
+    return isPlain(value) && isData(value)
+      ? { [ERROR]: null, fields: mapFields(value, walk) }
+      : value;
+  }
   const error = value as Error & { readonly [key: string]: unknown };
   // One field JSON can't hold, such as a socket, must not make the whole journal unsaveable.
   const keep = (entries: ReadonlyArray<readonly [string, unknown]>) =>
@@ -73,10 +86,12 @@ const errorToData: Swap = (value, walk) => {
 };
 
 const dataToError: Swap = (value, walk) => {
-  if (!isErrorData(value)) return value;
+  if (!isData(value)) return value;
+  const fields = mapFields(value.fields, walk);
+  if (value[ERROR] === null) return fields;
   const error = new Error();
   delete error.stack;
-  Object.assign(error, walk(value.fields));
+  Object.assign(error, fields);
   for (const [key, v] of Object.entries(value[ERROR])) {
     Object.defineProperty(error, key, { value: walk(v), writable: true, configurable: true });
   }

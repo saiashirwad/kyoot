@@ -84,7 +84,7 @@ const all = <const Ks extends ReadonlyArray<AnyKyoot>>(
     const running = new Map<AnyFiber, number>();
     let next = 0;
     while (next < programs.length || running.size > 0) {
-      if (next < programs.length && (running.size === 0 || running.size < concurrency)) {
+      if (next < programs.length && (running.size === 0 || running.size + 1 <= concurrency)) {
         running.set(yield* fork(programs[next]!, { name: names[next] }), next++);
         continue;
       }

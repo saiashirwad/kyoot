@@ -86,6 +86,9 @@ const following =
     };
   };
 
+const hitLimit = ({ exit }: SimResult<unknown, unknown>) =>
+  !exit.ok && exit.cause._tag === "StepLimit";
+
 /** Looks for a run that fails too, but takes the turn away from a fiber as rarely as it can. */
 export function shrink<A, S extends Row>(
   program: SimProgram<A, S>,
@@ -104,6 +107,8 @@ export function shrink<A, S extends Row>(
       maxSteps: failing.schedule.length,
     });
     if (result.preemptions > simplest.preemptions) return false;
+    // Never getting to the end is another problem than failing there. It may also just be cut short here.
+    if (hitLimit(result) !== hitLimit(failing)) return false;
     if (problemWith(result, options.check) === undefined) return false;
     simplest = result;
     stretches = simpler;

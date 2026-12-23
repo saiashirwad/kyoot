@@ -2,6 +2,7 @@ import { show as json } from "../show.ts";
 import type { SimExit, TraceEvent } from "./scheduler.ts";
 
 export const showTime = (ms: number): string => {
+  if (ms === Infinity) return "forever";
   if (ms < 1_000) return `${ms}ms`;
   // Before it is split up, or what is left of a minute could round to 60 seconds.
   ms = Math.round(ms);

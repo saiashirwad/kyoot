@@ -533,6 +533,7 @@ test("all collects the values in order, and runs as many at a time as it may", (
     [1, 60],
     [0, 60],
     [Number.NaN, 60],
+    [1.5, 60],
   ] as const) {
     const result = run(program(concurrency));
     assert.deepEqual([result.exit, result.now], [{ ok: true, value: [30, 10, 20] }, now]);

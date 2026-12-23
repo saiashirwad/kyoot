@@ -259,7 +259,9 @@ export function run<A, S extends Row>(
   const wake = () => {
     const times = fibers.flatMap((f) => f.until ?? []);
     if (times.length === 0) return false;
-    now = Math.min(...times);
+    const next = Math.min(...times);
+    if (next === Infinity) return false;
+    now = next;
     for (const f of fibers) if (f.until !== undefined && f.until <= now) resume(f, undefined);
     return true;
   };
@@ -270,6 +272,7 @@ export function run<A, S extends Row>(
   while (main.exit === undefined && stuck === undefined) {
     if (runnable.size === 0 && !wake()) {
       const blocked = fibers.flatMap((f) => {
+        if (f.until !== undefined) return `${f.handle.name} sleeps forever`;
         if (f.waiting === undefined) return [];
         const on = f.waiting.on.filter((other) => !hasEnded(other));
         return `${f.handle.name} waits for ${namesOf(on)}`;

@@ -1,7 +1,7 @@
-// Drives the REAL src/sim/scheduler.ts + machine.ts through every schedule of a few programs.
 import { Clock, effect, Fail, Fiber, Kyoot, op } from "../src/index.ts";
 import { run } from "../src/sim/scheduler.ts";
 import { replay } from "../src/sim/strategy.ts";
+import { withTurn } from "./schedules.ts";
 
 const Ask = effect("ask", { stop: op<string, never>(), log: op<string>() });
 type Name =
@@ -33,7 +33,7 @@ const build = (name: Name, log: string[]): Kyoot<unknown, any> => {
     yield* Fiber.interrupt(gone);
     yield* Kyoot.gen(function* () {
       yield* Fiber.fork(Ask.stop("ended"));
-      yield* Fiber.join(gone); // `gone` was interrupted, so this stops the fiber
+      yield* Fiber.join(gone);
     }).pipe(Ask.stop.control((r) => r));
     log.push("after");
     yield* Clock.sleep(1000);
@@ -86,36 +86,26 @@ const build = (name: Name, log: string[]): Kyoot<unknown, any> => {
       });
   }
 };
-const go = () => {
+const go = (turns = schedule) => {
   const log: string[] = [];
   const r = run(build(program, log) as Kyoot<unknown>, {
     seed: 0,
     maxSteps: 200,
-    strategy: replay(schedule),
+    strategy: replay(turns),
   });
   return { log, r };
 };
 
-/** The scheduler gives the turn to a runnable fiber. */
 export const turn = (id: 0 | 1 | 2 | 3) => {
   if (schedule.length >= MAX) return;
-  const next = [...schedule, id];
-  const r = run(build(program, []) as Kyoot<unknown>, {
-    seed: 0,
-    maxSteps: 200,
-    strategy: replay(next),
-  });
-  if (r.schedule[schedule.length] !== id) return; // not runnable, or already over
-  schedule = next;
+  schedule = withTurn(schedule, id, (turns) => go(turns).r.schedule);
 };
 
-/** fiber/stop: "Ends the fiber that performs it, as interrupted." So nothing after it runs. */
 const aStoppedFiberRunsNothingMore = () => {
   if (program !== "joinInterruptedVsControl") return true;
   const { log, r } = go();
   return r.exit.ok || !log.includes("after");
 };
-/** An interrupt at t=1 of a fiber with no cleanup takes no time. */
 const interruptIsPrompt = () => {
   if (program !== "stoppedThenInterrupted") return true;
   const { exit } = go().r;
@@ -130,7 +120,6 @@ const neverStuck = () => {
       exit.cause._tag !== "Defect")
   );
 };
-/** Every fiber that was forked has ended by the time main has, and main ends last. */
 const noFiberOutlivesMain = () => {
   const { trace } = go().r;
   const forks = trace.filter((e) => e.what.startsWith("fork ")).length;

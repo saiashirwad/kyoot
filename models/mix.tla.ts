@@ -1,7 +1,7 @@
-// Two fibers in a control, and main, each doing one of several things. Real scheduler and machine.
 import { Clock, effect, Fail, Fiber, Kyoot, op } from "../src/index.ts";
 import { run } from "../src/sim/scheduler.ts";
 import { replay } from "../src/sim/strategy.ts";
+import { withTurn } from "./schedules.ts";
 
 const Ask = effect("ask", { stop: op<string, never>() });
 type Child =
@@ -98,9 +98,7 @@ const go = (s: number[]) => {
 };
 export const turn = (id: 0 | 1 | 2 | 3) => {
   if (schedule.length >= MAX) return;
-  const next = [...schedule, id];
-  if (go(next).r.schedule[schedule.length] !== id) return;
-  schedule = next;
+  schedule = withTurn(schedule, id, (turns) => go(turns).r.schedule);
 };
 const verdict = (): string => {
   const { log, r } = go(schedule);

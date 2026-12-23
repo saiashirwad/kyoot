@@ -18,6 +18,7 @@
     "test": "node --test test/*.test.ts",
     "check": "pnpm format:check && pnpm lint && pnpm typecheck && pnpm test",
     "verify": "pnpm dlx tla@0.0.24 \"models/*.tla.ts\" -noTE -workers 1",
+    "verify:quick": "pnpm dlx tla@0.0.24 models/host.tla.ts models/journal.tla.ts models/laws.tla.ts models/losers.tla.ts models/sim.tla.ts models/time.tla.ts -noTE -workers 1",
     "bench:types": "node bench/types.ts"
   },
   "devDependencies": {

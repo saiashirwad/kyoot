@@ -3,7 +3,8 @@
 [TLA-ts](https://tla-ts.com) runs the real source through every schedule, or every input, of these small programs.
 
 ```sh
-pnpm verify   # 15 minutes or more
+pnpm verify:quick   # all but `all`, `fibers`, `mix` and `tickets`
+pnpm verify         # 15 minutes or more
 ```
 
 | Model     | What has to hold                                                             |

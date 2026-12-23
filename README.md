@@ -17,7 +17,7 @@ program  ───────────────────▶  whoever a
 | The type of a program lists everything it may ask          | A missing handler is a type error                                                           |
 | Forking a program and joining it is the same as running it | Concurrency doesn't change what a program means                                             |
 
-About 1,900 lines, no dependencies.
+About 2,000 lines, no dependencies.
 
 ## A program
 
@@ -156,12 +156,12 @@ Fail.fail  ──▶  finally  ──▶  Fail.catchAll
 
 Something has to answer what no handler does:
 
-|                          | Who answers what is left                       |
-| ------------------------ | ---------------------------------------------- |
-| `Kyoot.runSync`          | Nobody. The row has to be empty                |
-| `Kyoot.step`             | You                                            |
-| `Journal.step`           | You, and every answer is written down          |
-| `Sim.run`, `Sim.explore` | The simulator, for fibers, time and randomness |
+|                                         | Who answers what is left                       |
+| --------------------------------------- | ---------------------------------------------- |
+| `Kyoot.runSync`                         | Nobody. The row has to be empty                |
+| `Kyoot.step`                            | You                                            |
+| `Journal.step`                          | You, and every answer is written down          |
+| `Sim.run`, `Sim.explore`, `Sim.exhaust` | The simulator, for fibers, time and randomness |
 
 ### Step by step
 
@@ -288,6 +288,21 @@ for each seed
 
 The same seed always gives the same run. `Sim.pct` is [probabilistic concurrency testing](https://doi.org/10.1145/1736020.1736040), which finds rare races a lot sooner.
 
+For a small program there is no need to sample. `Sim.exhaust` goes through every schedule there is:
+
+```ts
+const proof = Sim.exhaust(lastTicket, {
+  check: ({ exit }) => exit.ok && exit.value.length === 1,
+});
+```
+
+```text
+explore     some schedules of any program         "found nothing"
+exhaust     every schedule of a small program     "there is nothing", if it is complete
+```
+
+The core itself is checked in that way too, by another tool: see [models](models/README.md).
+
 ## Fibers
 
 `Fiber.fork` starts a program next to the current one. `Fiber.join` waits for it, and ends the way it did. `Fiber.all`, `Fiber.race` and `Fiber.timeout` are built from those.
@@ -358,17 +373,18 @@ src
 └── sim
     ├── scheduler.ts    # runs fibers on a simulated clock
     ├── strategy.ts     # picks who goes next
-    └── explore.ts      # finds a run that fails, and a simpler one
+    ├── explore.ts      # finds a run that fails, and a simpler one
+    └── exhaust.ts      # goes through every schedule
 ```
 
 ## Limits
 
-|                                         | Why                                        | Instead                                |
-| --------------------------------------- | ------------------------------------------ | -------------------------------------- |
-| No real clock, no real I/O              | There is no runtime for them               | Answer the questions with `Kyoot.step` |
-| An interrupt can cut a `finally` short  | A generator doesn't tell when it is in one | `Kyoot.ensuring`                       |
-| About 1,000 different ops in a program  | TypeScript gives up on more                | Handle some of them earlier            |
-| The API keeps changing, it isn't on npm | It is an experiment                        | [Effect](https://effect.website)       |
+|                                         | Why                                        | Instead                             |
+| --------------------------------------- | ------------------------------------------ | ----------------------------------- |
+| No real clock, no real I/O              | There is no runtime for them               | A loop, as in `examples/runtime.ts` |
+| An interrupt can cut a `finally` short  | A generator doesn't tell when it is in one | `Kyoot.ensuring`                    |
+| About 1,000 different ops in a program  | TypeScript gives up on more                | Handle some of them earlier         |
+| The API keeps changing, it isn't on npm | It is an experiment                        | [Effect](https://effect.website)    |
 
 ## Examples
 
@@ -382,6 +398,10 @@ pnpm check   # format, lint, types and tests
 
 ```text
 examples
+├── agent.ts      # an AI agent that waits for a person, for as long as it takes
+├── charge.ts     # a slow payment that is charged twice, and the fix
+├── download.ts   # parts of a file at the same time, that clean up in every schedule
+├── runtime.ts    # real timers and requests, in one loop
 ├── tickets.ts    # the race for the last ticket, with a payment, and the fix
 ├── journal.ts    # an order that survives between requests
 ├── step.ts       # a checkout that runs on events

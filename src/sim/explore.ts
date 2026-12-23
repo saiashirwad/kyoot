@@ -3,27 +3,23 @@ import { showExit } from "./format.ts";
 import { run, type RunOptions, type SimProgram, type SimResult } from "./scheduler.ts";
 import type { Strategy } from "./strategy.ts";
 
-/** Whether a run is fine. A string says what is wrong with it. */
 export type Check<A, E> = (result: SimResult<A, E>) => boolean | string;
 
 export type Explored<A, E> =
   | { readonly ok: true; readonly runs: number }
   | {
       readonly ok: false;
-      /** How many runs it took to find one that fails. */
       readonly runs: number;
       readonly reason: string;
       readonly found: SimResult<A, E>;
-      /** The simplest run that fails too, or what was found, with `shrink: false`. */
       readonly result: SimResult<A, E>;
     };
 
-type Options<A, S extends Row> = Omit<RunOptions, "seed" | "strategy"> & {
+export type Options<A, S extends Row> = Omit<RunOptions, "seed" | "strategy"> & {
   readonly check?: Check<A, FailureOf<S>>;
 };
 
-/** What is wrong with a run, if anything. */
-const problemWith = <A, E>(
+export const problemWith = <A, E>(
   result: SimResult<A, E>,
   check: Check<A, E> = ({ exit }) => exit.ok || showExit(exit),
 ): string | undefined => {
@@ -32,7 +28,6 @@ const problemWith = <A, E>(
   return verdict === false ? `check failed: ${showExit(result.exit)}` : verdict;
 };
 
-/** Runs a program with many seeds, until one fails. */
 export function explore<A, S extends Row>(
   program: SimProgram<A, S>,
   options: Options<A, S> & {
@@ -68,7 +63,6 @@ const stretchesOf = (schedule: ReadonlyArray<number>): ReadonlyArray<Stretch> =>
   });
 };
 
-/** Follows these stretches. After that, whoever has the turn keeps it for as long as it can. */
 const following =
   (stretches: ReadonlyArray<Stretch>): Strategy =>
   () => {
@@ -89,7 +83,6 @@ const following =
 const hitLimit = ({ exit }: SimResult<unknown, unknown>) =>
   !exit.ok && exit.cause._tag === "StepLimit";
 
-/** Looks for a run that fails too, but takes the turn away from a fiber as rarely as it can. */
 export function shrink<A, S extends Row>(
   program: SimProgram<A, S>,
   failing: SimResult<A, FailureOf<S>>,
@@ -98,7 +91,6 @@ export function shrink<A, S extends Row>(
   let simplest = failing;
   let stretches = stretchesOf(failing.schedule);
 
-  /** Goes on with a simpler schedule, if that still fails. */
   const accept = (simpler: ReadonlyArray<Stretch>) => {
     const result = run(program, {
       ...options,
@@ -115,16 +107,13 @@ export function shrink<A, S extends Row>(
     return true;
   };
 
-  // Which fibers never have to be cut short? This goes first, while they all still have a stretch.
   for (const id of new Set(failing.schedule)) {
     accept(stretches.map((s) => (s.fiber === id ? { ...s, turns: Infinity } : s)));
   }
-  // Which stretches can be left out, trying ever smaller parts?
   for (let size = stretches.length; size >= 1; size = Math.floor(size / 2)) {
     for (let at = 0; at < stretches.length;) {
       if (!accept([...stretches.slice(0, at), ...stretches.slice(at + size)])) at += size;
     }
   }
-  // If that helped, then starting over from this run may help more.
   return simplest.preemptions < failing.preemptions ? shrink(program, simplest, options) : simplest;
 }

@@ -1,17 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { chargedOnce, payment } from "../examples/charge.ts";
 import * as Tickets from "../examples/tickets.ts";
 import { Clock, effect, Fail, Fiber, Kyoot, op, Random } from "../src/index.ts";
 import { showTime } from "../src/sim/format.ts";
 import * as Sim from "../src/sim/index.ts";
-import {
-  cacheIsFresh,
-  chargedOnce,
-  lostUpdate,
-  nothingLost,
-  payment,
-  staleCache,
-} from "./races.ts";
+import { cacheIsFresh, lostUpdate, nothingLost, staleCache } from "./races.ts";
 import { collect } from "./support.ts";
 
 const Log = effect("log", { write: op<string>() });
@@ -31,8 +25,6 @@ const orderOf = (options: Sim.RunOptions) => {
   assert.deepEqual(exit.value[0], ["a", "b", "c"]);
   return exit.value[1];
 };
-
-// Schedules.
 
 const strategies = {
   random: Sim.random,
@@ -71,7 +63,6 @@ test("replay goes on by itself where the schedule doesn't fit the program", () =
 });
 
 test("bounded and pct switch where a fiber stops by itself, and at as many turns as they may", () => {
-  /** The most switches in any run. One worker after the other takes two. */
   const most = (strategy: Sim.Strategy) =>
     Math.max(
       ...Array.from({ length: 200 }, (_, seed) => {
@@ -92,8 +83,6 @@ test("a strategy that throws is a mistake in the test, not in the program", () =
   };
   assert.throws(() => Sim.run(Clock.sleep(1), { seed: 0, strategy }), /strategy broke/);
 });
-
-// Time, luck, and getting stuck.
 
 test("time jumps to whoever wakes up next", () => {
   const program = Kyoot.gen(function* () {
@@ -165,8 +154,6 @@ test("an effect without a handler is an error in the fiber that performs it", ()
   assert.match(Sim.showExit(exit), /no handler for effect 'log\/write' in fiber #1/);
   assert.ok(trace.some(({ fiber, what }) => fiber === "#1" && what === "unhandled log/write"));
 });
-
-// Traces.
 
 test("a trace tells what each fiber did, and when", () => {
   const program = Kyoot.gen(function* () {
@@ -280,8 +267,6 @@ test("an error that contains itself is shown once", () => {
   assert.equal(Sim.showExit(Sim.run(Fail.fail(error), { seed: 0 }).exit), "fail Loop([Circular])");
 });
 
-// Finding races, and making them simple.
-
 test("explore runs one seed after another, until one fails", () => {
   const seeds: number[] = [];
   const failsAt = (bad: number) => ({
@@ -320,6 +305,38 @@ test("finds a double charge that takes hours to happen", () => {
   const race = Sim.explore(payment(false), { seeds: 500, check: chargedOnce });
   assert.ok(!race.ok && race.found.now >= 10_000);
   assert.equal(Sim.explore(payment(true), { seeds: 500, check: chargedOnce }).ok, true);
+});
+
+test("exhaust goes through every schedule once, and explore finds no others", () => {
+  const steps = (n: number) =>
+    Kyoot.gen(function* () {
+      for (let i = 0; i < n; i++) yield* Fiber.yieldNow();
+    });
+  const program = Fiber.all([steps(1), steps(2)]);
+  const schedules: string[] = [];
+  const check: Sim.Check<unknown, unknown> = ({ schedule }) => schedules.push(schedule.join()) > 0;
+  const all = Sim.exhaust(program, { check });
+  assert.deepEqual(all, { ok: true, runs: schedules.length, complete: true });
+  const every = new Set(schedules);
+  assert.equal(every.size, schedules.length);
+
+  schedules.length = 0;
+  Sim.explore(program, { seeds: 5_000, check });
+  assert.deepEqual(new Set(schedules), every);
+});
+
+test("exhaust finds the oversell, proves the fix, and tells if it didn't get to the end", () => {
+  const check = Tickets.noOversell;
+  const oversold = Sim.exhaust(Tickets.withStore(Tickets.atTheSameTime), { check });
+  assert.ok(!oversold.ok && oversold.result.preemptions === 1);
+  const safe = Tickets.withStore(Tickets.atTheSameTimeSafely);
+  const proven = Sim.exhaust(safe, { check });
+  assert.ok(proven.ok && proven.complete && proven.runs > 1_000);
+  assert.deepEqual(Sim.exhaust(safe, { check, maxRuns: 10 }), {
+    ok: true,
+    runs: 10,
+    complete: false,
+  });
 });
 
 test("pct finds a rare race far more often than random does", () => {
@@ -361,7 +378,6 @@ test("shrinks each race to the one switch that it takes", () => {
 });
 
 test("shrinks a run to as few switches as its bug takes", () => {
-  // Each bug is that these steps happen in this order.
   const bugs = [
     { order: ["a1", "b0", "a2"], switches: 1 },
     { order: ["a0", "b0", "a1", "c0", "a2"], switches: 2 },

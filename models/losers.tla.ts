@@ -1,8 +1,7 @@
-// `race`, `all` and `timeout` in every schedule: whoever loses is stopped and has cleaned up before
-// they return, and `all` never runs more at a time than it may.
 import { Clock, Fail, Fiber, Kyoot } from "../src/index.ts";
 import { run } from "../src/sim/scheduler.ts";
 import { replay } from "../src/sim/strategy.ts";
+import { withTurn } from "./schedules.ts";
 
 const MAX = 40;
 let program!:
@@ -57,9 +56,7 @@ const go = (turns: number[]) => {
 
 export const turn = (id: 0 | 1 | 2 | 3) => {
   if (schedule.length >= MAX) return;
-  const next = [...schedule, id];
-  if (go(next).result.schedule[schedule.length] !== id) return;
-  schedule = next;
+  schedule = withTurn(schedule, id, (turns) => go(turns).result.schedule);
 };
 
 const verdict = (): string => {
@@ -67,7 +64,6 @@ const verdict = (): string => {
   if (!result.exit.ok) return "stuck";
   if (program === "two at a time") return most === 2 && active === 0 ? "fine" : "not two";
   if (program === "one and a half") return most === 1 && active === 0 ? "fine" : "more than one";
-  // One that never got a turn has nothing to clean up.
   const cleaned = loser === "forks" ? "begin,helper,end,returned" : "begin,end,returned";
   return log === cleaned || log === "returned" ? "fine" : log;
 };
